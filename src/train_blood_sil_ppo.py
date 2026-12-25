@@ -73,6 +73,7 @@ def _collect_canonical_episodes(
             "name": name,
             "obs": np.stack(obs_list, axis=0),
             "act": np.asarray(act_list, dtype=np.int64),
+            "valid": np.ones(len(act_list), dtype=np.float32),
             "hx_init": np.zeros(HX_DIM, dtype=np.float32),
             "weight": 1.0,
         })
@@ -100,10 +101,10 @@ def _sil_harvest_worker(
     hx = np.zeros(HX_DIM, dtype=np.float32)
     wins: list[dict[str, Any]] = []
 
-    # Bias harvesting heavily toward full-stage & bottleneck starts that transfer to held-out eval!
+    # Bias harvesting heavily toward full-stage & diagnosed bottleneck starts!
     state_weights = np.array([
-        2.5 if c[0] in ("blw2_start", "blw2_stock_ood", "pleth_start", "blw2_cave_early", "blw2_blocks")
-        else (1.5 if c[0] in ("blw1_start", "blw2_cave_mid", "blw2_upper", "blw2_hill", "pleth_lured", "pleth_hp25") else 0.8)
+        3.0 if c[0] in ("blw2_start", "blw2_cave_entry", "blw2_cave_early", "pleth_start", "pleth_lured")
+        else (2.0 if c[0] in ("blw1_start", "blw1_late", "blw2_stock_ood", "blw2_blocks", "pleth_hp25", "pleth_hp12") else 1.0)
         for c in raw_curr
     ], dtype=np.float64)
     state_weights /= float(np.sum(state_weights))
@@ -129,6 +130,7 @@ def _sil_harvest_worker(
 
         obs_ep: list[np.ndarray] = []
         act_ep: list[int] = []
+        val_ep: list[float] = []
         visited_cave = v_cave or (st.kid_y >= 460)
         blw2_upper = is_up
         best_x = st.kid_x
@@ -155,24 +157,29 @@ def _sil_harvest_worker(
             else:
                 a_policy = act_greedy
 
+            is_sticky_glitch = False
             if rng.random() < jp:
                 a_exec = prev_a
-                if a_exec != act_greedy:
+                if a_exec != a_policy:
                     had_perturbation = True
+                    is_sticky_glitch = True
             else:
                 a_exec = a_policy
             prev_a = a_exec
 
-            # Record the EXECUTED action on perturbed winning trajectories so the actor learns
-            # the exact recovery action sequence that actually succeeded!
+            # Glitch-masked SIL: mask forced sticky-drop errors (valid=0) and train ONLY on voluntary recoveries!
             obs_ep.append(obs_arr)
-            act_ep.append(a_exec)
+            act_ep.append(a_policy)
+            val_ep.append(0.0 if is_sticky_glitch else 1.0)
 
             st, trans, _, _ = step_native(env, a_exec, prev_lvl, frame_skip=NATIVE_FRAME_SKIP)
             if st.is_ending:
                 won = True
                 break
             if trans:
+                if prev_lvl == st.level_id:
+                    # Plethora fires a 0x33 -> 0x33 self-transition 1 step before EndSequence (0x30)!
+                    continue
                 if (prev_lvl == LEVEL_BLW1 and st.level_id == LEVEL_BLW2) or (
                     prev_lvl == LEVEL_BLW2 and st.level_id == LEVEL_PLETHORA
                 ):
@@ -214,6 +221,7 @@ def _sil_harvest_worker(
                 "name": name,
                 "obs": np.stack(obs_ep, axis=0),
                 "act": np.asarray(act_ep, dtype=np.int64),
+                "valid": np.asarray(val_ep, dtype=np.float32),
                 "hx_init": hx_init.copy(),
                 "sj": sj,
                 "jp": round(jp, 4),
@@ -255,9 +263,9 @@ def _sample_chunk_batch(
             seg = seq_len
         obs_b[b, :seg] = ep["obs"][s0 : s0 + seg]
         act_b[b, :seg] = ep["act"][s0 : s0 + seg]
-        # Burn-in first 16 steps when starting mid-episode with zero hx!
+        # Burn-in first 16 steps when starting mid-episode with zero hx, and apply glitch mask!
         burn = 0 if s0 == 0 else min(16, seg - 1)
-        mask_b[b, burn:seg] = 1.0
+        mask_b[b, burn:seg] = ep["valid"][s0 + burn : s0 + seg]
 
     if obs_noise_std > 0.0:
         # Apply gentle noise ONLY to continuous kinematics/bearings (indices 10..27, 391..438), never binary tiles/helmets!
@@ -278,8 +286,9 @@ def train_blood_sil(
     episodes_per_worker: int = 16,
     train_steps_per_round: int = 160,
     num_workers: int = 8,
-    lr: float = 1.2e-4,
+    lr: float = 5e-5,
     kl_coef: float = 0.08,
+    clean_weight: float = 2.4,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cpu")
@@ -378,7 +387,7 @@ def train_blood_sil(
                 rev_kl = (lp.exp() * (lp - anc_lp)).sum(dim=-1)
                 kl_mean = (rev_kl * m_cat).sum() / m_cat.sum().clamp_min(1.0)
 
-                loss = 1.6 * ce_clean + 1.0 * ce_sil + kl_coef * kl_mean
+                loss = clean_weight * ce_clean + 1.0 * ce_sil + kl_coef * kl_mean
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(actor_params, 1.0)
@@ -432,6 +441,8 @@ def main() -> None:
     p.add_argument("--rounds", type=int, default=12)
     p.add_argument("--eps-per-worker", type=int, default=16)
     p.add_argument("--train-steps", type=int, default=160)
+    p.add_argument("--lr", type=float, default=5e-5)
+    p.add_argument("--clean-weight", type=float, default=2.4)
     args = p.parse_args()
     train_blood_sil(
         init_ckpt=Path(args.init_ckpt),
@@ -440,6 +451,8 @@ def main() -> None:
         rounds=args.rounds,
         episodes_per_worker=args.eps_per_worker,
         train_steps_per_round=args.train_steps,
+        lr=args.lr,
+        clean_weight=args.clean_weight,
     )
 
 

@@ -7,6 +7,7 @@ replayed deterministically from the root state without savestate stitching.
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import math
 import multiprocessing as mp
@@ -27,6 +28,9 @@ from src.actions import (
     PLATFORM_WEIGHTS,
 )
 from src.kc_ram import (
+    ADDR_LEVEL_HEIGHT_BLK,
+    ADDR_LEVEL_LAYOUT,
+    ADDR_LEVEL_WIDTH_BLK,
     BOSS_LEVELS,
     GAME_MODE_ENDSEQUENCE,
     GAME_MODE_INGAME,
@@ -37,10 +41,58 @@ from src.kc_ram import (
     KidState,
     read_heady_pos,
     read_state,
+    u16,
 )
 
-# Worker-local emulator instance
+# Worker-local emulator instance & per-stage WRAM Level_Layout BFS distance cache
 _WORKER_ENV = None
+_BFS_CACHE: dict[tuple[int, int, int], np.ndarray] = {}
+
+
+def _lookup_bfs_dist(ram: np.ndarray, st: KidState) -> float | None:
+    """Compute/lookup shortest-path tile distance to exit flag on 68k WRAM Level_Layout ($FFFFA652)."""
+    if st.flag_x <= 0 or st.flag_y <= 0:
+        return None
+    w_blk = u16(ram, ADDR_LEVEL_WIDTH_BLK)
+    h_blk = u16(ram, ADDR_LEVEL_HEIGHT_BLK)
+    if not (1 <= w_blk <= 300 and 1 <= h_blk <= 160):
+        return None
+    fx = min(w_blk - 1, max(0, st.flag_x // 16))
+    fy = min(h_blk - 1, max(0, st.flag_y // 16))
+    cache_key = (st.level_id, fx, fy)
+    dist = _BFS_CACHE.get(cache_key)
+    if dist is None:
+        # Build tile traversal cost grid directly from 68k WRAM Level_Layout
+        cost = np.ones((h_blk, w_blk), dtype=np.int16)
+        ys = np.arange(h_blk)[:, None]
+        xs = np.arange(w_blk)[None, :]
+        offs = (ADDR_LEVEL_LAYOUT + 2 * (ys * w_blk + xs)) & 0xFFFF
+        cells = ram[offs].astype(np.uint16) | (ram[(offs + 1) & 0xFFFF].astype(np.uint16) << 8)
+        col = (cells >> 12) & 0x7
+        blk = (cells >> 8) & 0xF
+        prize = (blk >= 1) & (blk <= 5)
+        solid = (col != 0) | ((blk >= 1) & (blk <= 9) & (blk != 6))
+        cost[solid] = 10
+        cost[prize] = 2
+
+        dist = np.full((h_blk, w_blk), 1_000_000, dtype=np.int32)
+        dist[fy, fx] = 0
+        pq: list[tuple[int, int, int]] = [(0, fy, fx)]
+        while pq:
+            d, y, x = heapq.heappop(pq)
+            if d > dist[y, x]:
+                continue
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < h_blk and 0 <= nx < w_blk:
+                    nd = d + int(cost[ny, nx])
+                    if nd < dist[ny, nx]:
+                        dist[ny, nx] = nd
+                        heapq.heappush(pq, (nd, ny, nx))
+        _BFS_CACHE[cache_key] = dist
+    kx = min(w_blk - 1, max(0, st.kid_x // 16))
+    ky = min(h_blk - 1, max(0, st.kid_y // 16))
+    return float(dist[ky, kx])
 
 
 def _init_worker(state_name: str) -> None:
@@ -85,6 +137,7 @@ def score_state(
     total_frames: int,
     heady_pos: tuple[int, int, int] = (256, 40, 450),
     teleports: int = 0,
+    bfs_dist: float | None = None,
 ) -> float:
     """Monotonic-ish progress score used to pick better trajectories into the same cell."""
     if st.is_ending:
@@ -129,12 +182,15 @@ def score_state(
             dist_flag = abs(st.kid_x - flag_x) + abs(st.kid_y - flag_y)
             return base + 20_000.0 + max(0.0, 1000.0 - dist_flag) + st.lives * 250.0 - total_frames * 0.005
 
-    # Standard stage: closeness to exit flag + raw horizontal progress
-    flag_x = st.flag_x if st.flag_x > 0 else st.level_w_px
-    flag_y = st.flag_y if st.flag_y > 0 else st.kid_y
-    dist_flag = abs(st.kid_x - flag_x) + 0.5 * abs(st.kid_y - flag_y)
-    max_dist = max(float(st.level_w_px + st.level_h_px), 1000.0)
-    prog = max(0.0, max_dist - dist_flag)
+    # Standard stage: WRAM Level_Layout BFS flow-field distance (navigates switchbacks & towers!)
+    if bfs_dist is not None:
+        prog = max(0.0, 6000.0 - bfs_dist * 16.0)
+    else:
+        flag_x = st.flag_x if st.flag_x > 0 else st.level_w_px
+        flag_y = st.flag_y if st.flag_y > 0 else st.kid_y
+        dist_flag = abs(st.kid_x - flag_x) + abs(st.kid_y - flag_y)
+        max_dist = max(float(st.level_w_px + st.level_h_px), 1000.0)
+        prog = max(0.0, max_dist - dist_flag)
     tp_bonus = (90 - st.telepad_timer) * 12.0 if (0 < st.telepad_timer < 90) else 0.0
     # Universal multi-tier telepad bonus: taking a telepad unlocks a higher tier in the level!
     return base + prog + min(teleports, 4) * 3500.0 + tp_bonus + st.lives * 80.0 + st.hp * 20.0 - total_frames * 0.005
@@ -223,6 +279,14 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
         elif in_boss:
             weights = BOSS_WEIGHTS
             hold_min, hold_max = 3, 16
+        elif mode == "main_route" and st0.level_h_px > 600:
+            # Balanced Left/Right + jump/climb weights for vertical switchback towers (e.g. Highwater Pass 1)
+            weights = np.array([
+                0.02, 0.07, 0.07, 0.09, 0.09, 0.08, 0.11, 0.11, 0.10, 0.10,
+                0.01, 0.01, 0.01, 0.01, 0.02, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01,
+            ], dtype=np.float64)
+            weights /= float(weights.sum())
+            hold_min, hold_max = 4, 22
         else:
             weights = PLATFORM_WEIGHTS
             hold_min, hold_max = 4, 24
@@ -329,7 +393,8 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                 if near_warp or (recorded == hold):
                     if st.in_game and st.kid_alive:
                         key = make_cell_key(st, mode, hp_info[1], cur_teleports)
-                        sc = score_state(st, mode, level_order, cur_frames, hp_info, cur_teleports)
+                        bfs_d = _lookup_bfs_dist(ram, st) if (mode == "main_route" and st.level_id not in BOSS_LEVELS) else None
+                        sc = score_state(st, mode, level_order, cur_frames, hp_info, cur_teleports, bfs_dist=bfs_d)
                         prev_entry = local_best.get(key)
                         if prev_entry is None or sc > prev_entry[0]:
                             snap = zlib.compress(env.em.get_state(), level=1)

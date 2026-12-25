@@ -70,10 +70,26 @@ def build_warmed_curriculum(
     env = retro.make("KidChameleon-Genesis-v0", state="BlueLakeWoods1", render_mode=None)
     env.reset()
 
-    # Replay canonical BLW2 seed while stepping the anchor policy to warm exact GRU hx!
-    env.em.set_state(zlib.decompress(blw2_z))
+    # Replay canonical BLW1 seed to capture late-stage dragon/flag recovery state
+    env.em.set_state(zlib.decompress(blw1_z))
     hx = np.zeros(HX_DIM, dtype=np.float32)
     seen: set[str] = set()
+    prev_lvl = LEVEL_BLW1
+    for a in seeds["blw1"][0]:
+        ram = env.get_ram()
+        st = read_state(ram)
+        if st.in_game and st.kid_alive:
+            if "blw1_late" not in seen and st.kid_x >= 2450:
+                captured.append({"name": "blw1_late", "state_z": zlib.compress(env.em.get_state(), 1), "hx": hx.copy(), "allow_sj": True, "visited_cave": False, "blw2_upper": False})
+                seen.add("blw1_late")
+        bk.step_ram(ram, weights, hx, mode=0)
+        st_after, trans, _, _ = step_native(env, a, prev_lvl, frame_skip=NATIVE_FRAME_SKIP)
+        if trans:
+            break
+
+    # Replay canonical BLW2 seed while stepping the anchor policy to warm exact GRU hx!
+    env.em.set_state(zlib.decompress(blw2_z))
+    hx.fill(0.0)
     prev_lvl = LEVEL_BLW2
     visited_cave = False
     for a in seeds["blw2"][0]:
@@ -82,6 +98,9 @@ def build_warmed_curriculum(
         if st.in_game and st.kid_alive:
             if st.kid_y >= 460 or (0 < st.telepad_timer < 90):
                 visited_cave = True
+            if "blw2_cave_entry" not in seen and st.kid_y >= 450 and 420 <= st.kid_x <= 600:
+                captured.append({"name": "blw2_cave_entry", "state_z": zlib.compress(env.em.get_state(), 1), "hx": hx.copy(), "allow_sj": True, "visited_cave": True, "blw2_upper": False})
+                seen.add("blw2_cave_entry")
             if "blw2_cave_early" not in seen and st.kid_y >= 480 and 680 <= st.kid_x <= 1050:
                 captured.append({"name": "blw2_cave_early", "state_z": zlib.compress(env.em.get_state(), 1), "hx": hx.copy(), "allow_sj": False, "visited_cave": True, "blw2_upper": False})
                 seen.add("blw2_cave_early")
