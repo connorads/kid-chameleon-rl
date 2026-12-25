@@ -37,7 +37,13 @@ ACTION_NAMES: tuple[str, ...] = (
     "UP+B",
     "RIGHT+B+C",
     "LEFT+B+C",
-    "START",
+    "START",       # index 21 (preserved for backward compatibility with saved RLE traces)
+    "UP+LEFT",     # index 22 (Iron Knight / Red Stealth wall climb left)
+    "UP+RIGHT",    # index 23 (Iron Knight / Red Stealth wall climb right)
+    "UP+LEFT+B",   # index 24 (wall jump left)
+    "UP+RIGHT+B",  # index 25 (wall jump right)
+    "UP+LEFT+C",   # index 26 (Iron Knight wall climb left - tap C while holding UP+LEFT)
+    "UP+RIGHT+C",  # index 27 (Iron Knight wall climb right - tap C while holding UP+RIGHT)
 )
 
 
@@ -54,20 +60,24 @@ def _build_table() -> np.ndarray:
 ACTION_TABLE: np.ndarray = _build_table()
 NUM_ACTIONS: int = len(ACTION_NAMES)
 ACTION_START: int = ACTION_NAMES.index("START")
-NUM_GAMEPLAY_ACTIONS: int = ACTION_START  # 21 actions excluding START
+NUM_GAMEPLAY_ACTIONS: int = ACTION_START  # legacy 21 actions excluding START
+GAMEPLAY_ACTION_INDICES: np.ndarray = np.array(
+    [i for i in range(NUM_ACTIONS) if i != ACTION_START],
+    dtype=np.int32,
+)
 
-# Action sampling priors for Go-Explore platforming bursts (over gameplay actions)
+# Action sampling priors for Go-Explore platforming bursts (over GAMEPLAY_ACTION_INDICES)
 PLATFORM_WEIGHTS = np.array(
     [
         0.02,  # NOOP
-        0.10,  # RIGHT
+        0.09,  # RIGHT
         0.06,  # LEFT
-        0.16,  # RIGHT+A
+        0.15,  # RIGHT+A
         0.07,  # LEFT+A
         0.05,  # B
-        0.12,  # RIGHT+B
+        0.11,  # RIGHT+B
         0.06,  # LEFT+B
-        0.14,  # RIGHT+A+B
+        0.13,  # RIGHT+A+B
         0.05,  # LEFT+A+B
         0.02,  # DOWN
         0.02,  # DOWN+RIGHT
@@ -80,6 +90,12 @@ PLATFORM_WEIGHTS = np.array(
         0.01,  # UP+B
         0.01,  # RIGHT+B+C
         0.01,  # LEFT+B+C
+        0.01,  # UP+LEFT
+        0.01,  # UP+RIGHT
+        0.01,  # UP+LEFT+B
+        0.01,  # UP+RIGHT+B
+        0.01,  # UP+LEFT+C
+        0.01,  # UP+RIGHT+C
     ],
     dtype=np.float64,
 )
@@ -109,7 +125,48 @@ BOSS_WEIGHTS = np.array(
         0.01,  # UP+B
         0.01,  # RIGHT+B+C
         0.01,  # LEFT+B+C
+        0.00,  # UP+LEFT
+        0.00,  # UP+RIGHT
+        0.00,  # UP+LEFT+B
+        0.00,  # UP+RIGHT+B
+        0.00,  # UP+LEFT+C
+        0.00,  # UP+RIGHT+C
     ],
     dtype=np.float64,
 )
 BOSS_WEIGHTS /= BOSS_WEIGHTS.sum()
+
+# Balanced vertical + Iron Knight wall-climb weights (alternating UP+DIR and UP+DIR+C taps!)
+VERTICAL_CLIMB_WEIGHTS = np.array(
+    [
+        0.01,  # NOOP
+        0.04,  # RIGHT
+        0.04,  # LEFT
+        0.05,  # RIGHT+A
+        0.05,  # LEFT+A
+        0.05,  # B
+        0.07,  # RIGHT+B
+        0.07,  # LEFT+B
+        0.06,  # RIGHT+A+B
+        0.06,  # LEFT+A+B
+        0.01,  # DOWN
+        0.01,  # DOWN+RIGHT
+        0.01,  # DOWN+LEFT
+        0.01,  # DOWN+B
+        0.01,  # C
+        0.02,  # RIGHT+C
+        0.02,  # LEFT+C
+        0.02,  # UP
+        0.02,  # UP+B
+        0.01,  # RIGHT+B+C
+        0.01,  # LEFT+B+C
+        0.09,  # UP+LEFT (release C while clinging left)
+        0.09,  # UP+RIGHT (release C while clinging right)
+        0.04,  # UP+LEFT+B
+        0.04,  # UP+RIGHT+B
+        0.10,  # UP+LEFT+C (Iron Knight climb tap left!)
+        0.10,  # UP+RIGHT+C (Iron Knight climb tap right!)
+    ],
+    dtype=np.float64,
+)
+VERTICAL_CLIMB_WEIGHTS /= VERTICAL_CLIMB_WEIGHTS.sum()

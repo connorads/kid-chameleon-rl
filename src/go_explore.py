@@ -24,8 +24,9 @@ from src.actions import (
     ACTION_START,
     ACTION_TABLE,
     BOSS_WEIGHTS,
-    NUM_GAMEPLAY_ACTIONS,
+    GAMEPLAY_ACTION_INDICES,
     PLATFORM_WEIGHTS,
+    VERTICAL_CLIMB_WEIGHTS,
 )
 from src.kc_ram import (
     ADDR_LEVEL_HEIGHT_BLK,
@@ -279,27 +280,36 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
         elif in_boss:
             weights = BOSS_WEIGHTS
             hold_min, hold_max = 3, 16
-        elif mode == "main_route" and st0.level_h_px > 600:
-            # Balanced Left/Right + jump/climb weights for vertical switchback towers (e.g. Highwater Pass 1)
-            weights = np.array([
-                0.02, 0.07, 0.07, 0.09, 0.09, 0.08, 0.11, 0.11, 0.10, 0.10,
-                0.01, 0.01, 0.01, 0.01, 0.02, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01,
-            ], dtype=np.float64)
-            weights /= float(weights.sum())
-            hold_min, hold_max = 4, 22
+        elif mode == "main_route" and (st0.level_h_px > 600 or st0.helmet == 6):
+            weights = VERTICAL_CLIMB_WEIGHTS
+            # Short 3-14f holds let Iron Knight tap C rapidly while clinging (mov==4)!
+            hold_min, hold_max = (2, 10) if st0.movement == 4 else (3, 18)
         else:
             weights = PLATFORM_WEIGHTS
             hold_min, hold_max = 4, 24
 
         rem = burst_frames
+        # Dedicated legal rapid-tap C wall-climb burst when Iron Knight (hlm==6) is on a vertical tower!
+        climb_dir = 0
+        if mode == "main_route" and st0.helmet == 6 and (st0.movement == 4 or rng.random() < 0.30):
+            climb_dir = -1 if rng.random() < 0.5 else 1
+        climb_phase = 0
         while rem > 0:
-            if near_warp:
+            if climb_dir != 0:
+                if climb_dir < 0:
+                    a_idx = 26 if (climb_phase % 2 == 0) else 22  # UP+LEFT+C / UP+LEFT
+                else:
+                    a_idx = 27 if (climb_phase % 2 == 0) else 23  # UP+RIGHT+C / UP+RIGHT
+                climb_phase += 1
+                hold = min(3, rem)
+                if climb_phase >= 32:
+                    climb_dir = 0  # Switch back to free platforming after climbing ~100px to hop off ledge!
+            elif near_warp:
                 a_idx = int(rng.choice(warp_actions, p=warp_probs))
+                hold = min(int(rng.integers(hold_min, hold_max + 1)), rem)
             else:
-                a_idx = int(rng.choice(NUM_GAMEPLAY_ACTIONS, p=weights))
-
-            hold = int(rng.integers(hold_min, hold_max + 1))
-            hold = min(hold, rem)
+                a_idx = int(rng.choice(GAMEPLAY_ACTION_INDICES, p=weights))
+                hold = min(int(rng.integers(hold_min, hold_max + 1)), rem)
             act_vec = ACTION_TABLE[a_idx]
 
             dead = False
@@ -358,6 +368,10 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                         frames_run += ff_f
                         cur_frames += ff_f
                     if mode == "any_percent" and prev_level == LEVEL_BLW2 and st.level_id == 0x02:
+                        dead = True
+                        break
+                    if mode == "main_route" and st.level_id >= 0x49:
+                        # Skip Elsewhere bonus dead-end warps so main_route chains sequential numbered stages
                         dead = True
                         break
                     if st.level_id != prev_level:
