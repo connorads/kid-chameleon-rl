@@ -16,9 +16,12 @@ import torch
 from src.struct_model import StructKidPolicy
 
 OBS_DIM = 439
+NAT_OBS_DIM = 455
 HX_DIM = 256
 NUM_ACTIONS = 12
+NAT_NUM_ACTIONS = 16
 TOTAL_PARAMS = 938_473
+NAT_TOTAL_PARAMS = 947_245
 SCRATCH_FLOATS = 2560
 WRAM_BYTES = 65536
 
@@ -79,8 +82,9 @@ _THREAD_ENTERED = threading.local()
 
 def pack_model_weights_f32(model: StructKidPolicy, out: np.ndarray | None = None) -> np.ndarray:
     """Pack StructKidPolicy parameters into the exact contiguous float32 layout expected by libkc.dylib."""
+    expected = NAT_TOTAL_PARAMS if model.obs_dim == NAT_OBS_DIM else TOTAL_PARAMS
     if out is None:
-        out = np.empty(TOTAL_PARAMS, dtype=np.float32)
+        out = np.empty(expected, dtype=np.float32)
     sd = model.state_dict()
     pos = 0
     for name in WEIGHT_TENSOR_ORDER:
@@ -88,8 +92,8 @@ def pack_model_weights_f32(model: StructKidPolicy, out: np.ndarray | None = None
         n = arr.size
         out[pos : pos + n] = arr
         pos += n
-    if pos != TOTAL_PARAMS:
-        raise ValueError(f"Packed {pos} floats, expected {TOTAL_PARAMS}")
+    if pos != expected:
+        raise ValueError(f"Packed {pos} floats, expected {expected}")
     return out
 
 
@@ -140,6 +144,34 @@ class BloodKernel:
         ]
         lib.kc_step_ram_f32.restype = ctypes.c_int32
 
+        if hasattr(lib, "kc_natural_extract_obs"):
+            lib.kc_natural_extract_obs.argtypes = [
+                _C_U8_P, ctypes.c_size_t, ctypes.c_float, ctypes.c_float, _C_F32_P, ctypes.c_size_t,
+            ]
+            lib.kc_natural_extract_obs.restype = ctypes.c_int32
+
+            lib.kc_natural_forward_f32.argtypes = [
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+            ]
+            lib.kc_natural_forward_f32.restype = ctypes.c_int32
+
+            lib.kc_natural_step_ram_f32.argtypes = [
+                _C_U8_P, ctypes.c_size_t,
+                ctypes.c_float, ctypes.c_float,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+                _C_F32_P, ctypes.c_size_t,
+            ]
+            lib.kc_natural_step_ram_f32.restype = ctypes.c_int32
+
         self._lib = lib
         if not getattr(_THREAD_ENTERED, "registered", False):
             lib.blood_thread_enter()
@@ -149,11 +181,15 @@ class BloodKernel:
         # Per-instance reusable scratch & output buffers (zero per-step Python allocs)
         self.scratch = np.zeros(SCRATCH_FLOATS, dtype=np.float32)
         self.obs_buf = np.zeros(OBS_DIM, dtype=np.float32)
+        self.nat_obs_buf = np.zeros(NAT_OBS_DIM, dtype=np.float32)
         self.logits_buf = np.zeros(NUM_ACTIONS, dtype=np.float32)
+        self.nat_logits_buf = np.zeros(NAT_NUM_ACTIONS, dtype=np.float32)
         self.val_buf = np.zeros(1, dtype=np.float32)
         self._scratch_p = self.scratch.ctypes.data_as(_C_F32_P)
         self._obs_p = self.obs_buf.ctypes.data_as(_C_F32_P)
+        self._nat_obs_p = self.nat_obs_buf.ctypes.data_as(_C_F32_P)
         self._logits_p = self.logits_buf.ctypes.data_as(_C_F32_P)
+        self._nat_logits_p = self.nat_logits_buf.ctypes.data_as(_C_F32_P)
         self._val_p = self.val_buf.ctypes.data_as(_C_F32_P)
 
     def last_trap(self) -> tuple[int, str]:
@@ -223,3 +259,53 @@ class BloodKernel:
             code, msg = self.last_trap()
             raise RuntimeError(f"kc_step_ram_f32 failed rc={act} trap={code} {msg}")
         return act, self.logits_buf, float(self.val_buf[0])
+
+    def extract_natural_obs(
+        self,
+        ram: np.ndarray,
+        flow_dx: float = 0.0,
+        flow_dy: float = 0.0,
+        out: np.ndarray | None = None,
+    ) -> np.ndarray:
+        ram_c = np.ascontiguousarray(ram, dtype=np.uint8)
+        target = self.nat_obs_buf if out is None else out
+        rc = self._lib.kc_natural_extract_obs(
+            ram_c.ctypes.data_as(_C_U8_P),
+            ram_c.size,
+            ctypes.c_float(flow_dx),
+            ctypes.c_float(flow_dy),
+            target.ctypes.data_as(_C_F32_P),
+            NAT_OBS_DIM,
+        )
+        if rc != 0:
+            code, msg = self.last_trap()
+            raise RuntimeError(f"kc_natural_extract_obs failed rc={rc} trap={code} {msg}")
+        return target
+
+    def step_natural_ram(
+        self,
+        ram: np.ndarray,
+        weights_f32: np.ndarray,
+        hx: np.ndarray,
+        flow_dx: float = 0.0,
+        flow_dy: float = 0.0,
+        out_obs: np.ndarray | None = None,
+    ) -> tuple[int, np.ndarray, float]:
+        ram_c = np.ascontiguousarray(ram, dtype=np.uint8)
+        obs_t = self.nat_obs_buf if out_obs is None else out_obs
+        act = int(
+            self._lib.kc_natural_step_ram_f32(
+                ram_c.ctypes.data_as(_C_U8_P), ram_c.size,
+                ctypes.c_float(flow_dx), ctypes.c_float(flow_dy),
+                weights_f32.ctypes.data_as(_C_F32_P), NAT_TOTAL_PARAMS,
+                hx.ctypes.data_as(_C_F32_P), HX_DIM,
+                self._scratch_p, SCRATCH_FLOATS,
+                obs_t.ctypes.data_as(_C_F32_P), NAT_OBS_DIM,
+                self._nat_logits_p, NAT_NUM_ACTIONS,
+                self._val_p, 1,
+            )
+        )
+        if act < 0:
+            code, msg = self.last_trap()
+            raise RuntimeError(f"kc_natural_step_ram_f32 failed rc={act} trap={code} {msg}")
+        return act, self.nat_logits_buf, float(self.val_buf[0])

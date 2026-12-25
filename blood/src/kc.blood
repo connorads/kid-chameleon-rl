@@ -5,25 +5,28 @@ namespace kc
 // Compiles to native ARM64 cdylib (`libkc.dylib`), standalone CLI, and WebAssembly SIMD128.
 
 pub const OBS_DIM: u64 = 439
+pub const NAT_OBS_DIM: u64 = 455
 pub const HIDDEN_DIM: u64 = 256
 pub const GRU_DIM: u64 = 128
 pub const HX_DIM: u64 = 256
 pub const NUM_ACTIONS: u64 = 12
+pub const NAT_NUM_ACTIONS: u64 = 16
 pub const TOTAL_PARAMS: u64 = 938473
+pub const NAT_TOTAL_PARAMS: u64 = 947245
 pub const FP16_BYTES: u64 = 1876946
 pub const SCRATCH_FLOATS: u64 = 2560
 pub const WRAM_BYTES: u64 = 65536
 
-// Scratch buffer layout (2,560 f32 = 10 KiB, fits in L1 cache)
-const S_NORM: u64 = 0      // 439
-const S_H: u64 = 440       // 256
-const S_T1: u64 = 696      // 256
-const S_T2: u64 = 952      // 256
-const S_RES: u64 = 1208    // 256
-const S_GI: u64 = 1464     // 384
-const S_GH: u64 = 1848     // 384
-const S_HN: u64 = 2232     // 128
-const S_MID: u64 = 2360    // 128
+// Scratch buffer layout (2,560 f32 = 10 KiB, fits in L1 cache; supports both 439 and 455 obs)
+const S_NORM: u64 = 0      // 456
+const S_H: u64 = 456       // 256
+const S_T1: u64 = 712      // 256
+const S_T2: u64 = 968      // 256
+const S_RES: u64 = 1224    // 256
+const S_GI: u64 = 1480     // 384
+const S_GH: u64 = 1864     // 384
+const S_HN: u64 = 2248     // 128
+const S_MID: u64 = 2376    // 128 (ends at 2504 <= 2560)
 
 // Flat float32 element offsets inside policy weights (actor + decoupled critic)
 const OFF_IN_NORM_W: u64 = 0
@@ -72,6 +75,53 @@ const OFF_CRIT_B1: u64 = 938216
 const OFF_CRIT_W3: u64 = 938344
 const OFF_CRIT_B3: u64 = 938472
 
+// Flat float32 element offsets for 455-obs / 16-action Natural Generalist policy (947,245 params)
+const NAT_IN_NORM_W: u64 = 0
+const NAT_IN_NORM_B: u64 = 455
+const NAT_IN_FC_W: u64 = 910
+const NAT_IN_FC_B: u64 = 117390
+const NAT_RES1_NW: u64 = 117646
+const NAT_RES1_NB: u64 = 117902
+const NAT_RES1_W1: u64 = 118158
+const NAT_RES1_B1: u64 = 183694
+const NAT_RES1_W2: u64 = 183950
+const NAT_RES1_B2: u64 = 249486
+const NAT_RES2_NW: u64 = 249742
+const NAT_RES2_NB: u64 = 249998
+const NAT_RES2_W1: u64 = 250254
+const NAT_RES2_B1: u64 = 315790
+const NAT_RES2_W2: u64 = 316046
+const NAT_RES2_B2: u64 = 381582
+const NAT_GRU_WIH: u64 = 381838
+const NAT_GRU_WHH: u64 = 480142
+const NAT_GRU_BIH: u64 = 529294
+const NAT_GRU_BHH: u64 = 529678
+const NAT_ACT_NW: u64 = 530062
+const NAT_ACT_NB: u64 = 530190
+const NAT_ACT_W: u64 = 530318
+const NAT_ACT_B: u64 = 532366
+
+const NAT_C_IN_NW: u64 = 532382
+const NAT_C_IN_NB: u64 = 532837
+const NAT_C_IN_W: u64 = 533292
+const NAT_C_IN_B: u64 = 649772
+const NAT_C_RES1_NW: u64 = 650028
+const NAT_C_RES1_NB: u64 = 650284
+const NAT_C_RES1_W1: u64 = 650540
+const NAT_C_RES1_B1: u64 = 716076
+const NAT_C_RES1_W2: u64 = 716332
+const NAT_C_RES1_B2: u64 = 781868
+const NAT_C_GRU_WIH: u64 = 782124
+const NAT_C_GRU_WHH: u64 = 880428
+const NAT_C_GRU_BIH: u64 = 929580
+const NAT_C_GRU_BHH: u64 = 929964
+const NAT_CRIT_NW: u64 = 930348
+const NAT_CRIT_NB: u64 = 930476
+const NAT_CRIT_W1: u64 = 930604
+const NAT_CRIT_B1: u64 = 946988
+const NAT_CRIT_W3: u64 = 947116
+const NAT_CRIT_B3: u64 = 947244
+
 // 68k WRAM addresses (sonicretro/kid-chameleon-disasm)
 const ADDR_LEVEL_LAYOUT: u64 = 0xA652
 const ADDR_FIRST_GFX_OBJ: u64 = 0xF858
@@ -80,6 +130,8 @@ const ADDR_LEVEL_WIDTH_PX: u64 = 0xF89A
 const ADDR_LEVEL_WIDTH_BLK: u64 = 0xF89E
 const ADDR_LEVEL_HEIGHT_PX: u64 = 0xF8A0
 const ADDR_LEVEL_HEIGHT_BLK: u64 = 0xF8A4
+const ADDR_NUM_ENEMIES: u64 = 0xFA06
+const ADDR_BLOCK_UNDER_KID: u64 = 0xFA0A
 const ADDR_KID_INVULN: u64 = 0xFA2B
 const ADDR_KID_X_LAST: u64 = 0xFA2C
 const ADDR_KID_Y_LAST: u64 = 0xFA2E
@@ -90,6 +142,7 @@ const ADDR_FLAG_X: u64 = 0xFC2E
 const ADDR_FLAG_Y: u64 = 0xFC30
 const ADDR_LIVES: u64 = 0xFC3E
 const ADDR_HP: u64 = 0xFC40
+const ADDR_DIAMONDS: u64 = 0xFC42
 const ADDR_LEVEL_ID: u64 = 0xFC44
 const ADDR_HELMET: u64 = 0xFC46
 
@@ -689,6 +742,266 @@ pub fn kc_step_ram_f32(
         return rc
     }
     forward_f32_slices(out_obs, weights, mut hx, mut scratch, mut out_logits, mut out_val)
+}
+
+// ---------- Natural Generalist (455 pure WRAM obs, 16 actions, 947,245 params) ----------
+
+pub fn extract_natural_obs_into(ram: [u8], flow_dx: f32, flow_dy: f32, mut out: [f32]) -> i32 {
+    if ram.len() < WRAM_BYTES || out.len() < NAT_OBS_DIM {
+        return -1
+    }
+    for i in 0..NAT_OBS_DIM {
+        out[i] = 0.0f32
+    }
+
+    let helmet = wram_u16(ram, ADDR_HELMET)
+    let lives = wram_u16(ram, ADDR_LIVES)
+    let hp = wram_u16(ram, ADDR_HP)
+    let diamonds = wram_u16(ram, ADDR_DIAMONDS)
+    let num_enemies = wram_u16(ram, ADDR_NUM_ENEMIES)
+    let flag_x = wram_u16(ram, ADDR_FLAG_X).to_i64()
+    let flag_y = wram_u16(ram, ADDR_FLAG_Y).to_i64()
+    let level_w_px = wram_u16(ram, ADDR_LEVEL_WIDTH_PX).to_i64()
+    let level_h_px = wram_u16(ram, ADDR_LEVEL_HEIGHT_PX).to_i64()
+    let movement = wram_u16(ram, ADDR_CHAR_MOVEMENT)
+    let telepad_timer = wram_u16(ram, ADDR_TELEPAD_TIMER)
+
+    let kid_ptr = wram_u32(ram, ADDR_KID_GFX_OBJ)
+    let kid_alive = kid_ptr >= GFX_OBJ_LO && kid_ptr <= GFX_OBJ_HI
+    let kid_x: i64 = if kid_alive { wram_u16(ram, kid_ptr + 0x1A).to_i64() } else { wram_u16(ram, ADDR_KID_X_LAST).to_i64() }
+    let kid_y: i64 = if kid_alive { wram_u16(ram, kid_ptr + 0x1E).to_i64() } else { wram_u16(ram, ADDR_KID_Y_LAST).to_i64() }
+    let kid_vx: i64 = if kid_alive { wram_s16(ram, kid_ptr + 0x26) } else { 0 }
+    let kid_vy: i64 = if kid_alive { wram_s16(ram, kid_ptr + 0x2A) } else { 0 }
+
+    // 0..9: Helmet one-hot (all 10 forms)
+    if helmet < 10 {
+        out[helmet] = 1.0f32
+    }
+    // 10..17: Player kinematics & movement flags
+    out[10] = clip_f32(kid_vx.to_f32() / 8.0f32, -2.0f32, 2.0f32)
+    out[11] = clip_f32(kid_vy.to_f32() / 10.0f32, -2.0f32, 2.0f32)
+    let mov_c = if movement < 6 { movement } else { 6 }
+    out[12] = mov_c.to_f32() / 6.0f32
+    out[13] = if movement == 1 { 1.0f32 } else { 0.0f32 }
+    out[14] = if movement == 3 { 1.0f32 } else { 0.0f32 }
+    out[15] = if movement == 4 { 1.0f32 } else { 0.0f32 }
+    out[16] = if movement == 5 || movement == 6 { 1.0f32 } else { 0.0f32 }
+    out[17] = if wram_u8(ram, ADDR_KID_INVULN) != 0 { 1.0f32 } else { 0.0f32 }
+
+    // 18..19: Sub-tile phase
+    out[18] = (kid_x & 15).to_f32() / 16.0f32
+    out[19] = (kid_y & 15).to_f32() / 16.0f32
+
+    // 20..21: Surface underfoot (rubber / ice)
+    let under = wram_u16(ram, ADDR_BLOCK_UNDER_KID)
+    out[20] = if under == 1 { 1.0f32 } else { 0.0f32 }
+    out[21] = if under == 2 { 1.0f32 } else { 0.0f32 }
+
+    // 22..29: Flag bearing + live local corridor compass
+    let fallback_w = if level_w_px - 48 > 320 { level_w_px - 48 } else { 320 }
+    let tgt_x = if flag_x > 0 { flag_x } else { fallback_w }
+    let tgt_y = if flag_y > 0 { flag_y } else { kid_y }
+    let dx = (tgt_x - kid_x).to_f32()
+    let dy = (tgt_y - kid_y).to_f32()
+    out[22] = clip_f32(dx / 400.0f32, -2.0f32, 2.0f32)
+    out[23] = clip_f32(dy / 200.0f32, -2.0f32, 2.0f32)
+    out[24] = clip_f32(dx / 48.0f32, -2.0f32, 2.0f32)
+    out[25] = clip_f32(dy / 48.0f32, -2.0f32, 2.0f32)
+    if flow_dx == 0.0f32 && flow_dy == 0.0f32 {
+        let dist = (dx * dx + dy * dy).sqrt() + 1.0e-6f32
+        out[26] = dx / dist
+        out[27] = dy / dist
+    } else {
+        out[26] = flow_dx
+        out[27] = flow_dy
+    }
+    let denom_w = if level_w_px > 320 { level_w_px } else { 320 }
+    let denom_h = if level_h_px > 224 { level_h_px } else { 224 }
+    out[28] = clip_f32(kid_x.to_f32() / denom_w.to_f32(), 0.0f32, 1.2f32)
+    out[29] = clip_f32(kid_y.to_f32() / denom_h.to_f32(), 0.0f32, 1.2f32)
+
+    // 30..35: Status
+    let hp_c = if hp < 5 { hp } else { 5 }
+    let lv_c = if lives < 5 { lives } else { 5 }
+    let dia_c = if diamonds < 50 { diamonds } else { 50 }
+    let en_c = if num_enemies < 10 { num_enemies } else { 10 }
+    out[30] = hp_c.to_f32() / 5.0f32
+    out[31] = lv_c.to_f32() / 5.0f32
+    out[32] = if telepad_timer > 0 && telepad_timer < 90 { (90 - telepad_timer).to_f32() / 90.0f32 } else { 0.0f32 }
+    out[33] = if helmet > 0 { 1.0f32 } else { 0.0f32 }
+    out[34] = dia_c.to_f32() / 50.0f32
+    out[35] = en_c.to_f32() / 10.0f32
+
+    // 36..398: 11x11x3 local tile grid (true col==6 solid vs col==7 hazard vs blk==12 telepad)
+    let w_blk = wram_u16(ram, ADDR_LEVEL_WIDTH_BLK).to_i64()
+    let h_blk = wram_u16(ram, ADDR_LEVEL_HEIGHT_BLK).to_i64()
+    if w_blk >= 1 && w_blk <= 512 && h_blk >= 1 && h_blk <= 200 {
+        let kbx = kid_x / 16
+        let kby = kid_y / 16
+        for gy in 0u64..11u64 {
+            let ty = kby + gy.to_i64() - 5
+            let y_top = ty < 0
+            let y_bot = ty >= h_blk
+            for gx in 0u64..11u64 {
+                let tx = kbx + gx.to_i64() - 5
+                let x_oob = tx < 0 || tx >= w_blk
+                let base = 36 + (gy * 11 + gx) * 3
+                if y_top || y_bot || x_oob {
+                    if y_top || x_oob { out[base] = 1.0f32 }
+                    if y_bot { out[base + 2] = 1.0f32 }
+                } else {
+                    let cell_off = (ADDR_LEVEL_LAYOUT + 2 * (ty * w_blk + tx).to_u64()) & 0xFFFF
+                    let cell = ram[cell_off].to_u64() | (ram[(cell_off + 1) & 0xFFFF].to_u64() << 8)
+                    let col = (cell >> 12) & 0x7
+                    let blk = (cell >> 8) & 0xF
+                    let solid = col == 6 || (blk >= 1 && blk <= 11 && blk != 6)
+                    let ch1: f32 = (if blk >= 1 && blk <= 5 { 1.0f32 } else { 0.0f32 })
+                        + (if col == 4 || col == 5 { 0.5f32 } else { 0.0f32 })
+                        + (if col == 2 { 0.25f32 } else { 0.0f32 })
+                    let haz = if col == 7 { 1.0f32 } else { 0.0f32 }
+                    let tp = if blk == 12 { 1.0f32 } else { 0.0f32 }
+                    if solid { out[base] = 1.0f32 }
+                    out[base + 1] = clip_f32(ch1, 0.0f32, 1.0f32)
+                    out[base + 2] = haz - tp
+                }
+            }
+        }
+    }
+
+    // 399..454: Nearest 8 active GfxObjects (7 floats each: enemy vs pickup/helmet cleanly separated)
+    let e_off: u64 = 399
+    let keys = [1.0e30f64; 8]
+    let count: u64 = 0
+    let ptr = wram_u32(ram, ADDR_FIRST_GFX_OBJ)
+    let seen: u64 = 0
+    while ptr >= GFX_OBJ_LO && ptr <= GFX_OBJ_HI && seen < GFX_OBJ_MAX {
+        seen = seen + 1
+        if ptr != kid_ptr {
+            let meta = wram_u16(ram, ptr + 0x3A)
+            let oid = meta & 0xFF
+            if oid != 0xA0 {
+                let ox = wram_s16(ram, ptr + 0x1A)
+                let oy = wram_s16(ram, ptr + 0x1E)
+                let odx = ox - kid_x
+                let ody = oy - kid_y
+                let dist2 = odx * odx + ody * ody
+                let is_pickup = oid == 0x01 || (oid >= 0x64 && oid <= 0x9C)
+                let is_enemy = (oid >= 0x02 && oid <= 0x24) || (oid == 0x00 && meta != 0)
+                if dist2 < 129600 && (is_pickup || is_enemy) {
+                    let ovx = wram_s16(ram, ptr + 0x26)
+                    let ovy = wram_s16(ram, ptr + 0x2A)
+                    let key = dist2.to_f64()
+                    if count < 8 || key < keys[7] {
+                        let pos: u64 = if count < 8 { count } else { 7 }
+                        if count < 8 { count = count + 1 }
+                        while pos > 0 && key < keys[pos - 1] {
+                            keys[pos] = keys[pos - 1]
+                            let dst = e_off + pos * 7
+                            let src = e_off + (pos - 1) * 7
+                            for f in 0u64..7u64 {
+                                out[dst + f] = out[src + f]
+                            }
+                            pos = pos - 1
+                        }
+                        keys[pos] = key
+                        let b = e_off + pos * 7
+                        out[b] = clip_f32(odx.to_f32() / 200.0f32, -2.0f32, 2.0f32)
+                        out[b + 1] = clip_f32(ody.to_f32() / 200.0f32, -2.0f32, 2.0f32)
+                        out[b + 2] = clip_f32(ovx.to_f32() / 8.0f32, -2.0f32, 2.0f32)
+                        out[b + 3] = clip_f32(ovy.to_f32() / 8.0f32, -2.0f32, 2.0f32)
+                        out[b + 4] = if is_enemy { 1.0f32 } else { 0.0f32 }
+                        out[b + 5] = if is_pickup { 1.0f32 } else { 0.0f32 }
+                        out[b + 6] = 1.0f32
+                    }
+                }
+            }
+        }
+        let nxt = wram_u32(ram, ptr)
+        if nxt == ptr || nxt == 0 { break }
+        ptr = nxt
+    }
+    0
+}
+
+pub fn forward_natural_f32_slices(
+    obs: [f32],
+    w: [f32],
+    mut hx: [f32],
+    mut sc: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+) -> i32 {
+    if obs.len() < NAT_OBS_DIM || w.len() < NAT_TOTAL_PARAMS || hx.len() < HX_DIM || sc.len() < SCRATCH_FLOATS || out_logits.len() < NAT_NUM_ACTIONS || out_val.len() < 1 {
+        return -1
+    }
+
+    // 1. Actor trunk (532,382 params)
+    layer_norm_slice(obs, 0, w, NAT_IN_NORM_W, NAT_IN_NORM_B, NAT_OBS_DIM, mut sc, S_NORM)
+    linear_scratch(mut sc, S_NORM, NAT_OBS_DIM, HIDDEN_DIM, w, NAT_IN_FC_W, NAT_IN_FC_B, S_H)
+    for i in 0..HIDDEN_DIM { sc[S_H + i] = silu(sc[S_H + i]) }
+    res_block_scratch(mut sc, S_H, S_RES, w, NAT_RES1_NW, NAT_RES1_NB, NAT_RES1_W1, NAT_RES1_B1, NAT_RES1_W2, NAT_RES1_B2)
+    res_block_scratch(mut sc, S_RES, S_H, w, NAT_RES2_NW, NAT_RES2_NB, NAT_RES2_W1, NAT_RES2_B1, NAT_RES2_W2, NAT_RES2_B2)
+    gru_step_scratch(mut sc, S_H, mut hx, 0, w, NAT_GRU_WIH, NAT_GRU_BIH, NAT_GRU_WHH, NAT_GRU_BHH)
+    layer_norm_slice(hx, 0, w, NAT_ACT_NW, NAT_ACT_NB, GRU_DIM, mut sc, S_HN)
+    linear_slice(sc, S_HN, GRU_DIM, NAT_NUM_ACTIONS, w, NAT_ACT_W, NAT_ACT_B, mut out_logits, 0)
+
+    let best_a: i32 = 0
+    let best_l = out_logits[0]
+    for a in 1u64..NAT_NUM_ACTIONS {
+        if out_logits[a] > best_l {
+            best_l = out_logits[a]
+            best_a = a.to_i32()
+        }
+    }
+
+    // 2. Decoupled Critic trunk (414,863 params)
+    layer_norm_slice(obs, 0, w, NAT_C_IN_NW, NAT_C_IN_NB, NAT_OBS_DIM, mut sc, S_NORM)
+    linear_scratch(mut sc, S_NORM, NAT_OBS_DIM, HIDDEN_DIM, w, NAT_C_IN_W, NAT_C_IN_B, S_H)
+    for i in 0..HIDDEN_DIM { sc[S_H + i] = silu(sc[S_H + i]) }
+    res_block_scratch(mut sc, S_H, S_RES, w, NAT_C_RES1_NW, NAT_C_RES1_NB, NAT_C_RES1_W1, NAT_C_RES1_B1, NAT_C_RES1_W2, NAT_C_RES1_B2)
+    gru_step_scratch(mut sc, S_RES, mut hx, GRU_DIM, w, NAT_C_GRU_WIH, NAT_C_GRU_BIH, NAT_C_GRU_WHH, NAT_C_GRU_BHH)
+    layer_norm_slice(hx, GRU_DIM, w, NAT_CRIT_NW, NAT_CRIT_NB, GRU_DIM, mut sc, S_HN)
+    linear_scratch(mut sc, S_HN, GRU_DIM, GRU_DIM, w, NAT_CRIT_W1, NAT_CRIT_B1, S_MID)
+    for i in 0..GRU_DIM { sc[S_MID + i] = silu(sc[S_MID + i]) }
+    linear_slice(sc, S_MID, GRU_DIM, 1, w, NAT_CRIT_W3, NAT_CRIT_B3, mut out_val, 0)
+
+    best_a
+}
+
+@export("kc_natural_extract_obs")
+pub fn kc_natural_extract_obs(ram: [u8], flow_dx: f32, flow_dy: f32, mut out_obs: [f32]) -> i32 {
+    extract_natural_obs_into(ram, flow_dx, flow_dy, mut out_obs)
+}
+
+@export("kc_natural_forward_f32")
+pub fn kc_natural_forward_f32(
+    obs: [f32],
+    weights: [f32],
+    mut hx: [f32],
+    mut scratch: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+) -> i32 {
+    forward_natural_f32_slices(obs, weights, mut hx, mut scratch, mut out_logits, mut out_val)
+}
+
+@export("kc_natural_step_ram_f32")
+pub fn kc_natural_step_ram_f32(
+    ram: [u8],
+    flow_dx: f32,
+    flow_dy: f32,
+    weights: [f32],
+    mut hx: [f32],
+    mut scratch: [f32],
+    mut out_obs: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+) -> i32 {
+    let rc = extract_natural_obs_into(ram, flow_dx, flow_dy, mut out_obs)
+    if rc != 0 {
+        return rc
+    }
+    forward_natural_f32_slices(out_obs, weights, mut hx, mut scratch, mut out_logits, mut out_val)
 }
 
 // ---------- Standalone CLI Benchmark ----------
