@@ -1,16 +1,31 @@
 namespace kc
 
-// Decoupled 938,473-parameter ResMLP-GRU inference kernel + 68k WRAM helpers in Blood 0.0.19.
-// Compiles to both native ARM64 (--opt) and WebAssembly SIMD128 (--target wasm32-unknown-unknown).
+// Decoupled 938,473-parameter ResMLP-GRU inference kernel + bit-exact 68k WRAM 439-float
+// feature extractor in Blood 0.0.19.
+// Compiles to native ARM64 cdylib (`libkc.dylib`), standalone CLI, and WebAssembly SIMD128.
 
 pub const OBS_DIM: u64 = 439
 pub const HIDDEN_DIM: u64 = 256
 pub const GRU_DIM: u64 = 128
+pub const HX_DIM: u64 = 256
 pub const NUM_ACTIONS: u64 = 12
 pub const TOTAL_PARAMS: u64 = 938473
 pub const FP16_BYTES: u64 = 1876946
+pub const SCRATCH_FLOATS: u64 = 2560
+pub const WRAM_BYTES: u64 = 65536
 
-// Flat float32 element offsets inside decoded policy_fp16.bin (actor + decoupled critic)
+// Scratch buffer layout (2,560 f32 = 10 KiB, fits in L1 cache)
+const S_NORM: u64 = 0      // 439
+const S_H: u64 = 440       // 256
+const S_T1: u64 = 696      // 256
+const S_T2: u64 = 952      // 256
+const S_RES: u64 = 1208    // 256
+const S_GI: u64 = 1464     // 384
+const S_GH: u64 = 1848     // 384
+const S_HN: u64 = 2232     // 128
+const S_MID: u64 = 2360    // 128
+
+// Flat float32 element offsets inside policy weights (actor + decoupled critic)
 const OFF_IN_NORM_W: u64 = 0
 const OFF_IN_NORM_B: u64 = 439
 const OFF_IN_FC_W: u64 = 878
@@ -57,6 +72,33 @@ const OFF_CRIT_B1: u64 = 938216
 const OFF_CRIT_W3: u64 = 938344
 const OFF_CRIT_B3: u64 = 938472
 
+// 68k WRAM addresses (sonicretro/kid-chameleon-disasm)
+const ADDR_LEVEL_LAYOUT: u64 = 0xA652
+const ADDR_FIRST_GFX_OBJ: u64 = 0xF858
+const ADDR_KID_GFX_OBJ: u64 = 0xF85E
+const ADDR_LEVEL_WIDTH_PX: u64 = 0xF89A
+const ADDR_LEVEL_WIDTH_BLK: u64 = 0xF89E
+const ADDR_LEVEL_HEIGHT_PX: u64 = 0xF8A0
+const ADDR_LEVEL_HEIGHT_BLK: u64 = 0xF8A4
+const ADDR_KID_INVULN: u64 = 0xFA2B
+const ADDR_KID_X_LAST: u64 = 0xFA2C
+const ADDR_KID_Y_LAST: u64 = 0xFA2E
+const ADDR_CHAR_MOVEMENT: u64 = 0xFA56
+const ADDR_TELEPAD_TIMER: u64 = 0xFA70
+const ADDR_HEADY_PTR: u64 = 0xFB72
+const ADDR_FLAG_X: u64 = 0xFC2E
+const ADDR_FLAG_Y: u64 = 0xFC30
+const ADDR_LIVES: u64 = 0xFC3E
+const ADDR_HP: u64 = 0xFC40
+const ADDR_LEVEL_ID: u64 = 0xFC44
+const ADDR_HELMET: u64 = 0xFC46
+
+const GFX_OBJ_LO: u64 = 0xFFFF2448
+const GFX_OBJ_HI: u64 = 0xFFFF3B20
+const GFX_OBJ_MAX: u64 = 0x4D
+const LEVEL_BLW2: u64 = 0x01
+const LEVEL_PLETHORA: u64 = 0x33
+
 @derive(Copy)
 pub struct StepResult {
     pub action: u64
@@ -64,7 +106,7 @@ pub struct StepResult {
     pub top_logit: f32
 }
 
-// IEEE-754 binary16 -> f32 using exact mantissa/exponent maths (no unsafe bitcast needed)
+// IEEE-754 binary16 -> f32 using exact mantissa/exponent maths
 pub fn f16_to_f32(h: u16) -> f32 {
     let sign = if (h & 0x8000) != 0 { -1.0f32 } else { 1.0f32 }
     let exp = ((h >> 10) & 0x1F).to_i64()
@@ -73,13 +115,11 @@ pub fn f16_to_f32(h: u16) -> f32 {
         if mant == 0.0f32 {
             return if (h & 0x8000) != 0 { -0.0f32 } else { 0.0f32 }
         }
-        // Subnormal: (-1)^s * 2^(-14) * (mant / 1024) = 2^(-24) * mant
         return sign * mant * 5.960464477539063e-8f32
     }
     if exp == 31 {
         return 0.0f32
     }
-    // Normal: (-1)^s * 2^(exp - 15) * (1 + mant / 1024)
     let scale = pow2_f32(exp - 15)
     sign * scale * (1.0f32 + mant * 0.0009765625f32)
 }
@@ -98,10 +138,14 @@ fn pow2_f32(e: i64) -> f32 {
     val
 }
 
+fn clip_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
 // Genesis Plus GX 68k WRAM byte-swapped 16-bit word helpers
 pub fn wram_u16(ram: [u8], addr: u64) -> u64 {
     let o = addr & 0xFFFF
-    ram[o].to_u64() | (ram[o + 1].to_u64() << 8)
+    ram[o].to_u64() | (ram[(o + 1) & 0xFFFF].to_u64() << 8)
 }
 
 pub fn wram_s16(ram: [u8], addr: u64) -> i64 {
@@ -109,8 +153,249 @@ pub fn wram_s16(ram: [u8], addr: u64) -> i64 {
     if v >= 32768 { v - 65536 } else { v }
 }
 
+pub fn wram_u32(ram: [u8], addr: u64) -> u64 {
+    (wram_u16(ram, addr) << 16) | wram_u16(ram, addr + 2)
+}
+
 pub fn wram_u8(ram: [u8], addr: u64) -> u8 {
     ram[(addr & 0xFFFF) ^ 1]
+}
+
+fn read_boss_hp(ram: [u8], level_id: u64) -> u64 {
+    if level_id != 0x10 && level_id != 0x1E && level_id != 0x2A && level_id != LEVEL_PLETHORA {
+        return 0
+    }
+    if level_id == LEVEL_PLETHORA {
+        let hm_ptr = wram_u32(ram, ADDR_HEADY_PTR)
+        if hm_ptr >= GFX_OBJ_LO && hm_ptr <= GFX_OBJ_HI {
+            let hits = wram_u16(ram, hm_ptr + 0x3E)
+            return if hits < 37 { 37 - hits } else { 0 }
+        }
+        return 37
+    }
+    let ptr = wram_u32(ram, ADDR_FIRST_GFX_OBJ)
+    let total: u64 = 0
+    let seen: u64 = 0
+    while ptr >= GFX_OBJ_LO && ptr <= GFX_OBJ_HI && seen < GFX_OBJ_MAX {
+        seen = seen + 1
+        let meta = wram_u16(ram, ptr + 0x3A)
+        let oid = meta & 0x7F
+        let hp = wram_u16(ram, ptr + 0x44)
+        if (oid == 0x20 || oid == 0x22 || oid == 0x23 || oid == 0x24) && hp > 0 && hp < 500 {
+            total = total + hp
+        }
+        let nxt = wram_u32(ram, ptr)
+        if nxt == ptr || nxt == 0 {
+            break
+        }
+        ptr = nxt
+    }
+    total
+}
+
+// Bit-exact port of Python `extract_struct_obs(ram, st, mode)` (439 f32, zero allocations)
+// mode: 0 = "any_percent", 1 = "normal"
+pub fn extract_obs_into(ram: [u8], mode: u32, mut out: [f32]) -> i32 {
+    if ram.len() < WRAM_BYTES || out.len() < OBS_DIM {
+        return -1
+    }
+    for i in 0..OBS_DIM {
+        out[i] = 0.0f32
+    }
+
+    let level_id = wram_u16(ram, ADDR_LEVEL_ID)
+    let helmet = wram_u16(ram, ADDR_HELMET)
+    let lives = wram_u16(ram, ADDR_LIVES)
+    let hp = wram_u16(ram, ADDR_HP)
+    let flag_x = wram_u16(ram, ADDR_FLAG_X).to_i64()
+    let flag_y = wram_u16(ram, ADDR_FLAG_Y).to_i64()
+    let level_w_px = wram_u16(ram, ADDR_LEVEL_WIDTH_PX).to_i64()
+    let level_h_px = wram_u16(ram, ADDR_LEVEL_HEIGHT_PX).to_i64()
+    let movement = wram_u16(ram, ADDR_CHAR_MOVEMENT)
+    let telepad_timer = wram_u16(ram, ADDR_TELEPAD_TIMER)
+    let boss_hp = read_boss_hp(ram, level_id)
+
+    let kid_ptr = wram_u32(ram, ADDR_KID_GFX_OBJ)
+    let kid_alive = kid_ptr >= GFX_OBJ_LO && kid_ptr <= GFX_OBJ_HI
+    let kid_x: i64 = if kid_alive { wram_u16(ram, kid_ptr + 0x1A).to_i64() } else { wram_u16(ram, ADDR_KID_X_LAST).to_i64() }
+    let kid_y: i64 = if kid_alive { wram_u16(ram, kid_ptr + 0x1E).to_i64() } else { wram_u16(ram, ADDR_KID_Y_LAST).to_i64() }
+    let kid_vx: i64 = if kid_alive { wram_s16(ram, kid_ptr + 0x26) } else { 0 }
+    let kid_vy: i64 = if kid_alive { wram_s16(ram, kid_ptr + 0x2A) } else { 0 }
+
+    // Subgoal target coordinates
+    let tgt_x: i64 = 0
+    let tgt_y: i64 = 0
+    if level_id == LEVEL_PLETHORA {
+        let hm_ptr = wram_u32(ram, ADDR_HEADY_PTR)
+        let hx: i64 = if hm_ptr >= GFX_OBJ_LO && hm_ptr <= GFX_OBJ_HI { wram_s16(ram, hm_ptr + 0x1A) } else { 256 }
+        let hy: i64 = if hm_ptr >= GFX_OBJ_LO && hm_ptr <= GFX_OBJ_HI { wram_s16(ram, hm_ptr + 0x1E) } else { 128 }
+        if boss_hp > 0 {
+            if boss_hp == 37 && hy < 150 {
+                tgt_x = 180
+                tgt_y = 290
+            } else {
+                tgt_x = hx
+                tgt_y = if hy - 44 > 24 { hy - 44 } else { 24 }
+            }
+        } else {
+            tgt_x = if flag_x > 0 { flag_x } else { 48 }
+            tgt_y = if flag_y > 0 { flag_y } else { 384 }
+        }
+    } else if mode == 0 && level_id == LEVEL_BLW2 {
+        if kid_x < 400 && kid_y < 420 {
+            tgt_x = 362
+            tgt_y = 475
+        } else if kid_y >= 420 {
+            tgt_x = 2512
+            tgt_y = 575
+        } else if kid_x < 2032 || kid_y > 145 {
+            tgt_x = 2032
+            tgt_y = 160
+        } else {
+            tgt_x = 2515
+            tgt_y = 95
+        }
+    } else {
+        let fallback_w = if level_w_px - 48 > 320 { level_w_px - 48 } else { 320 }
+        tgt_x = if flag_x > 0 { flag_x } else { fallback_w }
+        tgt_y = if flag_y > 0 { flag_y } else { kid_y }
+    }
+
+    // 0..9: Helmet one-hot
+    if helmet < 10 {
+        out[helmet] = 1.0f32
+    }
+    // 10..15: Player kinematics
+    out[10] = clip_f32(kid_vx.to_f32() / 8.0f32, -2.0f32, 2.0f32)
+    out[11] = clip_f32(kid_vy.to_f32() / 10.0f32, -2.0f32, 2.0f32)
+    let mov_clamped = if movement < 6 { movement } else { 6 }
+    out[12] = mov_clamped.to_f32() / 6.0f32
+    out[13] = if movement == 1 { 1.0f32 } else { 0.0f32 }
+    out[14] = if movement == 3 { 1.0f32 } else { 0.0f32 }
+    out[15] = if wram_u8(ram, ADDR_KID_INVULN) != 0 { 1.0f32 } else { 0.0f32 }
+
+    // 16..21: Bearing to target (coarse and fine) + normalised stage position
+    let dx = (tgt_x - kid_x).to_f32()
+    let dy = (tgt_y - kid_y).to_f32()
+    out[16] = clip_f32(dx / 400.0f32, -2.0f32, 2.0f32)
+    out[17] = clip_f32(dy / 200.0f32, -2.0f32, 2.0f32)
+    out[18] = clip_f32(dx / 32.0f32, -2.0f32, 2.0f32)
+    out[19] = clip_f32(dy / 32.0f32, -2.0f32, 2.0f32)
+    let denom_w = if level_w_px > 320 { level_w_px } else { 320 }
+    let denom_h = if level_h_px > 224 { level_h_px } else { 224 }
+    out[20] = clip_f32(kid_x.to_f32() / denom_w.to_f32(), 0.0f32, 1.2f32)
+    out[21] = clip_f32(kid_y.to_f32() / denom_h.to_f32(), 0.0f32, 1.2f32)
+
+    // 22..27: Health / stage / boss / telepad context
+    let hp_c = if hp < 5 { hp } else { 5 }
+    let lv_c = if lives < 5 { lives } else { 5 }
+    out[22] = hp_c.to_f32() / 5.0f32
+    out[23] = lv_c.to_f32() / 5.0f32
+    out[24] = if level_id == LEVEL_BLW2 { 1.0f32 } else { 0.0f32 }
+    out[25] = if level_id == LEVEL_PLETHORA { 1.0f32 } else { 0.0f32 }
+    if level_id == LEVEL_PLETHORA {
+        out[26] = boss_hp.to_f32() / 37.0f32
+        out[27] = if boss_hp == 0 { 1.0f32 } else { 0.0f32 }
+    } else {
+        let bh_c = if boss_hp < 100 { boss_hp } else { 100 }
+        out[26] = bh_c.to_f32() / 100.0f32
+        out[27] = if telepad_timer > 0 && telepad_timer < 90 { (90 - telepad_timer).to_f32() / 90.0f32 } else { 0.0f32 }
+    }
+
+    // 28..390: 11x11x3 local tile grid from Level_Layout ($FFFFA652)
+    let w_blk = wram_u16(ram, ADDR_LEVEL_WIDTH_BLK).to_i64()
+    let h_blk = wram_u16(ram, ADDR_LEVEL_HEIGHT_BLK).to_i64()
+    if w_blk >= 1 && w_blk <= 300 && h_blk >= 1 && h_blk <= 128 {
+        let kbx = kid_x / 16
+        let kby = kid_y / 16
+        for gy in 0u64..11u64 {
+            let ty = kby + gy.to_i64() - 5
+            let y_top = ty < 0
+            let y_bot = ty >= h_blk
+            for gx in 0u64..11u64 {
+                let tx = kbx + gx.to_i64() - 5
+                let x_oob = tx < 0 || tx >= w_blk
+                let base = 28 + (gy * 11 + gx) * 3
+                if y_top || y_bot || x_oob {
+                    if y_top || x_oob {
+                        out[base] = 1.0f32
+                    }
+                    if y_bot {
+                        out[base + 2] = 1.0f32
+                    }
+                } else {
+                    let cell_off = (ADDR_LEVEL_LAYOUT + 2 * (ty * w_blk + tx).to_u64()) & 0xFFFF
+                    let cell = ram[cell_off].to_u64() | (ram[(cell_off + 1) & 0xFFFF].to_u64() << 8)
+                    let col = (cell >> 12) & 0x7
+                    let blk = (cell >> 8) & 0xF
+                    let solid = col != 0 || (blk >= 1 && blk <= 9 && blk != 6)
+                    let prize = blk >= 1 && blk <= 5
+                    let hazard = blk == 6 || col >= 5
+                    if solid { out[base] = 1.0f32 }
+                    if prize { out[base + 1] = 1.0f32 }
+                    if hazard { out[base + 2] = 1.0f32 }
+                }
+            }
+        }
+    }
+
+    // 391..438: Nearest 8 active GfxObject enemies/boss/hazards (in-place top-8 insertion sort)
+    let hm_ptr: u64 = if level_id == LEVEL_PLETHORA { wram_u32(ram, ADDR_HEADY_PTR) } else { 0 }
+    let e_off: u64 = 391
+    let keys = [1.0e30f64; 8]
+    let count: u64 = 0
+
+    let ptr = wram_u32(ram, ADDR_FIRST_GFX_OBJ)
+    let seen: u64 = 0
+    while ptr >= GFX_OBJ_LO && ptr <= GFX_OBJ_HI && seen < GFX_OBJ_MAX {
+        seen = seen + 1
+        if ptr != kid_ptr {
+            let meta = wram_u16(ram, ptr + 0x3A)
+            let oid = meta & 0x7F
+            let ox = wram_s16(ram, ptr + 0x1A)
+            let oy = wram_s16(ram, ptr + 0x1E)
+            let odx = ox - kid_x
+            let ody = oy - kid_y
+            let dist2 = odx * odx + ody * ody
+            if (dist2 < 129600 && oid != 0) || ptr == hm_ptr {
+                let ovx = wram_s16(ram, ptr + 0x26)
+                let ovy = wram_s16(ram, ptr + 0x2A)
+                let is_boss = if ptr == hm_ptr || oid == 0x20 || oid == 0x22 || oid == 0x23 || oid == 0x24 { 1.0f32 } else { 0.0f32 }
+                let key = dist2.to_f64() - (if ptr == hm_ptr { 1.0e9f64 } else { 0.0f64 })
+
+                // Find insertion position in top-8 sorted slots
+                if count < 8 || key < keys[7] {
+                    let pos: u64 = if count < 8 { count } else { 7 }
+                    if count < 8 {
+                        count = count + 1
+                    }
+                    while pos > 0 && key < keys[pos - 1] {
+                        keys[pos] = keys[pos - 1]
+                        let dst = e_off + pos * 6
+                        let src = e_off + (pos - 1) * 6
+                        for f in 0u64..6u64 {
+                            out[dst + f] = out[src + f]
+                        }
+                        pos = pos - 1
+                    }
+                    keys[pos] = key
+                    let b = e_off + pos * 6
+                    out[b] = clip_f32(odx.to_f32() / 200.0f32, -2.0f32, 2.0f32)
+                    out[b + 1] = clip_f32(ody.to_f32() / 200.0f32, -2.0f32, 2.0f32)
+                    out[b + 2] = clip_f32(ovx.to_f32() / 8.0f32, -2.0f32, 2.0f32)
+                    out[b + 3] = clip_f32(ovy.to_f32() / 8.0f32, -2.0f32, 2.0f32)
+                    out[b + 4] = is_boss
+                    out[b + 5] = 1.0f32
+                }
+            }
+        }
+        let nxt = wram_u32(ram, ptr)
+        if nxt == ptr || nxt == 0 {
+            break
+        }
+        ptr = nxt
+    }
+    0
 }
 
 fn silu(v: f32) -> f32 {
@@ -121,24 +406,24 @@ fn sigmoid(v: f32) -> f32 {
     1.0f32 / (1.0f32 + (-v).exp())
 }
 
-fn layer_norm(x: [f32], w: [f32], w_off: u64, b_off: u64, n: u64, mut out: Vec<f32>) {
+fn layer_norm_slice(x: [f32], x_off: u64, w: [f32], w_off: u64, b_off: u64, n: u64, mut out: [f32], out_off: u64) {
     let sum = 0.0f32
     for i in 0..n {
-        sum = sum + x[i]
+        sum = sum + x[x_off + i]
     }
     let mean = sum / n.to_f32()
     let var = 0.0f32
     for i in 0..n {
-        let d = x[i] - mean
+        let d = x[x_off + i] - mean
         var = var + d * d
     }
     let inv = 1.0f32 / (var / n.to_f32() + 1.0e-5f32).sqrt()
     for i in 0..n {
-        out[i] = (x[i] - mean) * inv * w[w_off + i] + w[b_off + i]
+        out[out_off + i] = (x[x_off + i] - mean) * inv * w[w_off + i] + w[b_off + i]
     }
 }
 
-fn linear(x: [f32], in_dim: u64, out_dim: u64, w: [f32], w_off: u64, b_off: u64, mut out: Vec<f32>) {
+fn linear_slice(x: [f32], x_off: u64, in_dim: u64, out_dim: u64, w: [f32], w_off: u64, b_off: u64, mut out: [f32], out_off: u64) {
     let vec8_end = (in_dim / 8) * 8
     let vec4_end = (in_dim / 4) * 4
     for o in 0..out_dim {
@@ -147,26 +432,55 @@ fn linear(x: [f32], in_dim: u64, out_dim: u64, w: [f32], w_off: u64, b_off: u64,
         let row = w_off + o * in_dim
         let i: u64 = 0
         while i < vec8_end {
-            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, i)
-            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(x, i + 4)
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, x_off + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(x, x_off + i + 4)
             i = i + 8
         }
         while i < vec4_end {
-            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, i)
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, x_off + i)
             i = i + 4
         }
         let lanes = std.simd.f32x4.to_array(v0 + v1)
         let acc = w[b_off + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
         while i < in_dim {
-            acc = acc + w[row + i] * x[i]
+            acc = acc + w[row + i] * x[x_off + i]
             i = i + 1
         }
-        out[o] = acc
+        out[out_off + o] = acc
     }
 }
 
-fn res_block(
-    x: [f32],
+fn linear_scratch(mut sc: [f32], x_off: u64, in_dim: u64, out_dim: u64, w: [f32], w_off: u64, b_off: u64, out_off: u64) {
+    let vec8_end = (in_dim / 8) * 8
+    let vec4_end = (in_dim / 4) * 4
+    for o in 0..out_dim {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w_off + o * in_dim
+        let i: u64 = 0
+        while i < vec8_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, x_off + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, x_off + i + 4)
+            i = i + 8
+        }
+        while i < vec4_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, x_off + i)
+            i = i + 4
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        let acc = w[b_off + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+        while i < in_dim {
+            acc = acc + w[row + i] * sc[x_off + i]
+            i = i + 1
+        }
+        sc[out_off + o] = acc
+    }
+}
+
+fn res_block_scratch(
+    mut sc: [f32],
+    x_off: u64,
+    out_off: u64,
     w: [f32],
     nw: u64,
     nb: u64,
@@ -174,67 +488,210 @@ fn res_block(
     b1: u64,
     w2: u64,
     b2: u64,
-    mut t1: Vec<f32>,
-    mut t2: Vec<f32>,
-    mut out: Vec<f32>,
 ) {
-    layer_norm(x, w, nw, nb, HIDDEN_DIM, mut t1)
-    linear(t1.view_of(), HIDDEN_DIM, HIDDEN_DIM, w, w1, b1, mut t2)
+    // LayerNorm(x) -> T1
+    let sum = 0.0f32
     for i in 0..HIDDEN_DIM {
-        // Matches StructKidPolicy ResBlock1D (SiLU applied twice between fc1 and fc2)
-        t2[i] = silu(silu(t2[i]))
+        sum = sum + sc[x_off + i]
     }
-    linear(t2.view_of(), HIDDEN_DIM, HIDDEN_DIM, w, w2, b2, mut t1)
+    let mean = sum / HIDDEN_DIM.to_f32()
+    let var = 0.0f32
     for i in 0..HIDDEN_DIM {
-        out[i] = x[i] + t1[i]
+        let d = sc[x_off + i] - mean
+        var = var + d * d
+    }
+    let inv = 1.0f32 / (var / HIDDEN_DIM.to_f32() + 1.0e-5f32).sqrt()
+    for i in 0..HIDDEN_DIM {
+        sc[S_T1 + i] = (sc[x_off + i] - mean) * inv * w[nw + i] + w[nb + i]
+    }
+    // Linear1(T1) -> T2 + double-SiLU (matches StructKidPolicy ResBlock1D)
+    let vec8_end = (HIDDEN_DIM / 8) * 8
+    for o in 0..HIDDEN_DIM {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w1 + o * HIDDEN_DIM
+        let i: u64 = 0
+        while i < vec8_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, S_T1 + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, S_T1 + i + 4)
+            i = i + 8
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        let acc = w[b1 + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+        sc[S_T2 + o] = silu(silu(acc))
+    }
+    // Linear2(T2) -> out = x + T1
+    for o in 0..HIDDEN_DIM {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w2 + o * HIDDEN_DIM
+        let i: u64 = 0
+        while i < vec8_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, S_T2 + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, S_T2 + i + 4)
+            i = i + 8
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        let acc = w[b2 + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+        sc[out_off + o] = sc[x_off + o] + acc
     }
 }
 
-fn gru_step(
-    x: [f32],
-    mut hx: Vec<f32>,
+fn gru_step_scratch(
+    mut sc: [f32],
+    x_off: u64,
+    mut hx: [f32],
+    hx_off: u64,
     w: [f32],
     w_ih: u64,
     b_ih: u64,
     w_hh: u64,
     b_hh: u64,
-    mut gi: Vec<f32>,
-    mut gh: Vec<f32>,
 ) {
-    linear(x, HIDDEN_DIM, 3 * GRU_DIM, w, w_ih, b_ih, mut gi)
-    linear(hx.view_of(), GRU_DIM, 3 * GRU_DIM, w, w_hh, b_hh, mut gh)
+    let vec8_in = (HIDDEN_DIM / 8) * 8
+    let vec8_h = (GRU_DIM / 8) * 8
+    for o in 0..(3 * GRU_DIM) {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w_ih + o * HIDDEN_DIM
+        let i: u64 = 0
+        while i < vec8_in {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, x_off + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, x_off + i + 4)
+            i = i + 8
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        sc[S_GI + o] = w[b_ih + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+    }
+    for o in 0..(3 * GRU_DIM) {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w_hh + o * GRU_DIM
+        let i: u64 = 0
+        while i < vec8_h {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(hx, hx_off + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(hx, hx_off + i + 4)
+            i = i + 8
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        sc[S_GH + o] = w[b_hh + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+    }
     for i in 0..GRU_DIM {
-        let r = sigmoid(gi[i] + gh[i])
-        let z = sigmoid(gi[GRU_DIM + i] + gh[GRU_DIM + i])
-        let n = (gi[2 * GRU_DIM + i] + r * gh[2 * GRU_DIM + i]).tanh()
-        hx[i] = (1.0f32 - z) * n + z * hx[i]
+        let r = sigmoid(sc[S_GI + i] + sc[S_GH + i])
+        let z = sigmoid(sc[S_GI + GRU_DIM + i] + sc[S_GH + GRU_DIM + i])
+        let n = (sc[S_GI + 2 * GRU_DIM + i] + r * sc[S_GH + 2 * GRU_DIM + i]).tanh()
+        hx[hx_off + i] = (1.0f32 - z) * n + z * hx[hx_off + i]
     }
 }
 
-pub struct Policy {
-    weights: Vec<f32>
-    hx_actor: Vec<f32>
-    hx_critic: Vec<f32>
-    a_norm: Vec<f32>
-    a_h: Vec<f32>
-    a_t1: Vec<f32>
-    a_t2: Vec<f32>
-    a_res: Vec<f32>
-    a_gi: Vec<f32>
-    a_gh: Vec<f32>
-    a_hn: Vec<f32>
-    logits: Vec<f32>
-    c_norm: Vec<f32>
-    c_h: Vec<f32>
-    c_t1: Vec<f32>
-    c_t2: Vec<f32>
-    c_res: Vec<f32>
-    c_gi: Vec<f32>
-    c_gh: Vec<f32>
-    c_hn: Vec<f32>
-    c_mid: Vec<f32>
-    c_val: Vec<f32>
+// Stateless, thread-safe, zero-allocation forward pass over caller-owned buffers.
+pub fn forward_f32_slices(
+    obs: [f32],
+    w: [f32],
+    mut hx: [f32],
+    mut sc: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+) -> i32 {
+    if obs.len() < OBS_DIM || w.len() < TOTAL_PARAMS || hx.len() < HX_DIM || sc.len() < SCRATCH_FLOATS || out_logits.len() < NUM_ACTIONS || out_val.len() < 1 {
+        return -1
+    }
+
+    // 1. Actor trunk (527,738 params)
+    layer_norm_slice(obs, 0, w, OFF_IN_NORM_W, OFF_IN_NORM_B, OBS_DIM, mut sc, S_NORM)
+    linear_scratch(mut sc, S_NORM, OBS_DIM, HIDDEN_DIM, w, OFF_IN_FC_W, OFF_IN_FC_B, S_H)
+    for i in 0..HIDDEN_DIM {
+        sc[S_H + i] = silu(sc[S_H + i])
+    }
+    res_block_scratch(mut sc, S_H, S_RES, w, OFF_RES1_NW, OFF_RES1_NB, OFF_RES1_W1, OFF_RES1_B1, OFF_RES1_W2, OFF_RES1_B2)
+    res_block_scratch(mut sc, S_RES, S_H, w, OFF_RES2_NW, OFF_RES2_NB, OFF_RES2_W1, OFF_RES2_B1, OFF_RES2_W2, OFF_RES2_B2)
+    gru_step_scratch(mut sc, S_H, mut hx, 0, w, OFF_GRU_WIH, OFF_GRU_BIH, OFF_GRU_WHH, OFF_GRU_BHH)
+    layer_norm_slice(hx, 0, w, OFF_ACT_NW, OFF_ACT_NB, GRU_DIM, mut sc, S_HN)
+    linear_slice(sc, S_HN, GRU_DIM, NUM_ACTIONS, w, OFF_ACT_W, OFF_ACT_B, mut out_logits, 0)
+
+    let best_a: i32 = 0
+    let best_l = out_logits[0]
+    for a in 1u64..NUM_ACTIONS {
+        if out_logits[a] > best_l {
+            best_l = out_logits[a]
+            best_a = a.to_i32()
+        }
+    }
+
+    // 2. Decoupled Critic trunk (410,735 params)
+    layer_norm_slice(obs, 0, w, OFF_C_IN_NW, OFF_C_IN_NB, OBS_DIM, mut sc, S_NORM)
+    linear_scratch(mut sc, S_NORM, OBS_DIM, HIDDEN_DIM, w, OFF_C_IN_W, OFF_C_IN_B, S_H)
+    for i in 0..HIDDEN_DIM {
+        sc[S_H + i] = silu(sc[S_H + i])
+    }
+    res_block_scratch(mut sc, S_H, S_RES, w, OFF_C_RES1_NW, OFF_C_RES1_NB, OFF_C_RES1_W1, OFF_C_RES1_B1, OFF_C_RES1_W2, OFF_C_RES1_B2)
+    gru_step_scratch(mut sc, S_RES, mut hx, GRU_DIM, w, OFF_C_GRU_WIH, OFF_C_GRU_BIH, OFF_C_GRU_WHH, OFF_C_GRU_BHH)
+    layer_norm_slice(hx, GRU_DIM, w, OFF_CRIT_NW, OFF_CRIT_NB, GRU_DIM, mut sc, S_HN)
+    linear_scratch(mut sc, S_HN, GRU_DIM, GRU_DIM, w, OFF_CRIT_W1, OFF_CRIT_B1, S_MID)
+    for i in 0..GRU_DIM {
+        sc[S_MID + i] = silu(sc[S_MID + i])
+    }
+    linear_slice(sc, S_MID, GRU_DIM, 1, w, OFF_CRIT_W3, OFF_CRIT_B3, mut out_val, 0)
+
+    best_a
 }
+
+// ---------- Exported C-ABI / WASM symbols (zero allocations, thread-safe) ----------
+
+@export("kc_f16_to_f32")
+pub fn kc_f16_to_f32(h: u32) -> f32 {
+    f16_to_f32((h & 0xFFFF).to_u16())
+}
+
+@export("kc_decode_fp16")
+pub fn kc_decode_fp16(fp16_bytes: [u8], mut out_f32: [f32]) -> i32 {
+    if fp16_bytes.len() < FP16_BYTES || out_f32.len() < TOTAL_PARAMS {
+        return -1
+    }
+    for i in 0..TOTAL_PARAMS {
+        let lo = fp16_bytes[i * 2].to_u16()
+        let hi = fp16_bytes[i * 2 + 1].to_u16()
+        out_f32[i] = f16_to_f32(lo | (hi << 8))
+    }
+    0
+}
+
+@export("kc_extract_obs")
+pub fn kc_extract_obs(ram: [u8], mode: u32, mut out_obs: [f32]) -> i32 {
+    extract_obs_into(ram, mode, mut out_obs)
+}
+
+@export("kc_forward_f32")
+pub fn kc_forward_f32(
+    obs: [f32],
+    weights: [f32],
+    mut hx: [f32],
+    mut scratch: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+) -> i32 {
+    forward_f32_slices(obs, weights, mut hx, mut scratch, mut out_logits, mut out_val)
+}
+
+@export("kc_step_ram_f32")
+pub fn kc_step_ram_f32(
+    ram: [u8],
+    mode: u32,
+    weights: [f32],
+    mut hx: [f32],
+    mut scratch: [f32],
+    mut out_obs: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+) -> i32 {
+    let rc = extract_obs_into(ram, mode, mut out_obs)
+    if rc != 0 {
+        return rc
+    }
+    forward_f32_slices(out_obs, weights, mut hx, mut scratch, mut out_logits, mut out_val)
+}
+
+// ---------- Standalone CLI Benchmark ----------
 
 fn zeros(n: u64) -> Vec<f32> {
     let v = Vec.with_capacity<f32>(n)
@@ -242,126 +699,6 @@ fn zeros(n: u64) -> Vec<f32> {
         v.push(0.0f32)
     }
     v
-}
-
-pub fn Policy.from_fp16_bytes(raw: [u8]) -> Policy fails { std.Malformed } {
-    if raw.len() != FP16_BYTES {
-        fail std.Malformed { at: raw.len() }
-    }
-    let weights = Vec.with_capacity<f32>(TOTAL_PARAMS)
-    for i in 0..TOTAL_PARAMS {
-        let lo = raw[i * 2].to_u16()
-        let hi = raw[i * 2 + 1].to_u16()
-        weights.push(f16_to_f32(lo | (hi << 8)))
-    }
-    Policy {
-        weights: move weights,
-        hx_actor: zeros(GRU_DIM),
-        hx_critic: zeros(GRU_DIM),
-        a_norm: zeros(OBS_DIM),
-        a_h: zeros(HIDDEN_DIM),
-        a_t1: zeros(HIDDEN_DIM),
-        a_t2: zeros(HIDDEN_DIM),
-        a_res: zeros(HIDDEN_DIM),
-        a_gi: zeros(3 * GRU_DIM),
-        a_gh: zeros(3 * GRU_DIM),
-        a_hn: zeros(GRU_DIM),
-        logits: zeros(NUM_ACTIONS),
-        c_norm: zeros(OBS_DIM),
-        c_h: zeros(HIDDEN_DIM),
-        c_t1: zeros(HIDDEN_DIM),
-        c_t2: zeros(HIDDEN_DIM),
-        c_res: zeros(HIDDEN_DIM),
-        c_gi: zeros(3 * GRU_DIM),
-        c_gh: zeros(3 * GRU_DIM),
-        c_hn: zeros(GRU_DIM),
-        c_mid: zeros(GRU_DIM),
-        c_val: zeros(1),
-    }
-}
-
-pub fn Policy.reset(mut p: Policy) {
-    for i in 0..GRU_DIM {
-        p.hx_actor[i] = 0.0f32
-        p.hx_critic[i] = 0.0f32
-    }
-}
-
-pub fn Policy.step(mut p: Policy, obs: [f32]) -> StepResult {
-    let w = p.weights.view_of()
-
-    // Actor forward
-    layer_norm(obs, w, OFF_IN_NORM_W, OFF_IN_NORM_B, OBS_DIM, mut p.a_norm)
-    linear(p.a_norm.view_of(), OBS_DIM, HIDDEN_DIM, w, OFF_IN_FC_W, OFF_IN_FC_B, mut p.a_h)
-    for i in 0..HIDDEN_DIM {
-        p.a_h[i] = silu(p.a_h[i])
-    }
-    res_block(
-        p.a_h.view_of(), w,
-        OFF_RES1_NW, OFF_RES1_NB, OFF_RES1_W1, OFF_RES1_B1, OFF_RES1_W2, OFF_RES1_B2,
-        mut p.a_t1, mut p.a_t2, mut p.a_res,
-    )
-    res_block(
-        p.a_res.view_of(), w,
-        OFF_RES2_NW, OFF_RES2_NB, OFF_RES2_W1, OFF_RES2_B1, OFF_RES2_W2, OFF_RES2_B2,
-        mut p.a_t1, mut p.a_t2, mut p.a_h,
-    )
-    gru_step(
-        p.a_h.view_of(), mut p.hx_actor, w,
-        OFF_GRU_WIH, OFF_GRU_BIH, OFF_GRU_WHH, OFF_GRU_BHH,
-        mut p.a_gi, mut p.a_gh,
-    )
-    layer_norm(p.hx_actor.view_of(), w, OFF_ACT_NW, OFF_ACT_NB, GRU_DIM, mut p.a_hn)
-    linear(p.a_hn.view_of(), GRU_DIM, NUM_ACTIONS, w, OFF_ACT_W, OFF_ACT_B, mut p.logits)
-
-    let best_a: u64 = 0
-    let best_l = p.logits[0]
-    for i in 1..NUM_ACTIONS {
-        if p.logits[i] > best_l {
-            best_l = p.logits[i]
-            best_a = i
-        }
-    }
-
-    // Decoupled Critic forward
-    layer_norm(obs, w, OFF_C_IN_NW, OFF_C_IN_NB, OBS_DIM, mut p.c_norm)
-    linear(p.c_norm.view_of(), OBS_DIM, HIDDEN_DIM, w, OFF_C_IN_W, OFF_C_IN_B, mut p.c_h)
-    for i in 0..HIDDEN_DIM {
-        p.c_h[i] = silu(p.c_h[i])
-    }
-    res_block(
-        p.c_h.view_of(), w,
-        OFF_C_RES1_NW, OFF_C_RES1_NB, OFF_C_RES1_W1, OFF_C_RES1_B1, OFF_C_RES1_W2, OFF_C_RES1_B2,
-        mut p.c_t1, mut p.c_t2, mut p.c_res,
-    )
-    gru_step(
-        p.c_res.view_of(), mut p.hx_critic, w,
-        OFF_C_GRU_WIH, OFF_C_GRU_BIH, OFF_C_GRU_WHH, OFF_C_GRU_BHH,
-        mut p.c_gi, mut p.c_gh,
-    )
-    layer_norm(p.hx_critic.view_of(), w, OFF_CRIT_NW, OFF_CRIT_NB, GRU_DIM, mut p.c_hn)
-    linear(p.c_hn.view_of(), GRU_DIM, GRU_DIM, w, OFF_CRIT_W1, OFF_CRIT_B1, mut p.c_mid)
-    for i in 0..GRU_DIM {
-        p.c_mid[i] = silu(p.c_mid[i])
-    }
-    linear(p.c_mid.view_of(), GRU_DIM, 1, w, OFF_CRIT_W3, OFF_CRIT_B3, mut p.c_val)
-
-    StepResult { action: best_a, value: p.c_val[0], top_logit: best_l }
-}
-
-// Exported C/WASM symbols demonstrating zero-dependency FFI / wasm32-unknown-unknown exports
-@export("kc_f16_to_f32")
-pub fn kc_f16_to_f32(h: u32) -> f32 {
-    f16_to_f32((h & 0xFFFF).to_u16())
-}
-
-@export("kc_wram_s16")
-pub fn kc_wram_s16(lo: u32, hi: u32) -> i32 {
-    let buf = Vec.with_capacity<u8>(2)
-    buf.push((lo & 0xFF).to_u8())
-    buf.push((hi & 0xFF).to_u8())
-    let _ = wram_u8(buf.view_of(), 0)
-    wram_s16(buf.view_of(), 0).to_i32()
 }
 
 fn read_f32_le(bytes: [u8], off: u64) -> f32 {
@@ -395,40 +732,44 @@ pub fn main() {
             std.sys.Stdio.eprintln("Failed to read policy_fp16.bin or demo_obs_f32.bin")
             return
         }
-        let pol_opt: Option<Policy> = try { Option.Some(Policy.from_fp16_bytes(raw_res.view_of())?) } catch { std.Malformed { .. } => Option.None }
-        let .Some(pol) = pol_opt else { return }
+
+        let weights = zeros(TOTAL_PARAMS)
+        let _ = kc_decode_fp16(raw_res.view_of(), mut weights.slice_mut(0, TOTAL_PARAMS))
 
         let n_steps = obs_res.len() / (OBS_DIM * 4)
-        let obs_buf = zeros(OBS_DIM)
         let obs_all = Vec.with_capacity<f32>(n_steps * OBS_DIM)
         for k in 0..(n_steps * OBS_DIM) {
             obs_all.push(read_f32_le(obs_res.view_of(), k * 4))
         }
 
-        // Warmup 1 pass, then time 5 passes (5 * n_steps inferences)
+        let hx = zeros(HX_DIM)
+        let scratch = zeros(SCRATCH_FLOATS)
+        let logits = zeros(NUM_ACTIONS)
+        let val = zeros(1)
+
+        // Warmup 1 pass
         for s in 0..n_steps {
-            for j in 0..OBS_DIM { obs_buf[j] = obs_all[s * OBS_DIM + j] }
-            let _ = pol.step(obs_buf.view_of())
+            let obs_slice = obs_all.view_of()[(s * OBS_DIM)..((s + 1) * OBS_DIM)]
+            let _ = forward_f32_slices(obs_slice, weights.view_of(), mut hx.slice_mut(0, HX_DIM), mut scratch.slice_mut(0, SCRATCH_FLOATS), mut logits.slice_mut(0, NUM_ACTIONS), mut val.slice_mut(0, 1))
         }
-        pol.reset()
 
         let allocs_before = std.perf.heap_allocs()
         let copies_before = std.perf.buffer_copies()
         let t0 = std.perf.now_ns()
-        let first_act: u64 = 0
+        let first_act: i32 = 0
         let first_val = 0.0f32
         let checksum: u64 = 0
         let passes: u64 = 5
         for p_i in 0..passes {
-            pol.reset()
+            for j in 0..HX_DIM { hx[j] = 0.0f32 }
             for s in 0..n_steps {
-                for j in 0..OBS_DIM { obs_buf[j] = obs_all[s * OBS_DIM + j] }
-                let r = pol.step(obs_buf.view_of())
+                let obs_slice = obs_all.view_of()[(s * OBS_DIM)..((s + 1) * OBS_DIM)]
+                let act = forward_f32_slices(obs_slice, weights.view_of(), mut hx.slice_mut(0, HX_DIM), mut scratch.slice_mut(0, SCRATCH_FLOATS), mut logits.slice_mut(0, NUM_ACTIONS), mut val.slice_mut(0, 1))
                 if p_i == 0 && s == 0 {
-                    first_act = r.action
-                    first_val = r.value
+                    first_act = act
+                    first_val = val[0]
                 }
-                checksum = checksum + r.action
+                checksum = checksum + act.to_u64()
             }
         }
         let elapsed_ns = std.perf.now_ns() - t0
@@ -440,25 +781,30 @@ pub fn main() {
         try {
             std.sys.Stdio.write_out(std.bytes.of_str(out_line).view_of())?
         } catch {
-            std.sys.IoError { .. } => std.sys.Stdio.eprintln("stdout write failed")
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Stdio write error")
+            }
         }
     }
 }
 
-test "f16 decode and 68k wram helpers" {
-    assert f16_to_f32(0x0000) == 0.0f32
-    assert f16_to_f32(0x3C00) == 1.0f32
-    assert f16_to_f32(0xBC00) == -1.0f32
-    assert f16_to_f32(0x4000) == 2.0f32
-    assert f16_to_f32(0x3800) == 0.5f32
+test "f16 decode and 68k WRAM helpers" {
+    assert(f16_to_f32(0x0000) == 0.0f32)
+    assert(f16_to_f32(0x3C00) == 1.0f32)
+    assert(f16_to_f32(0xBC00) == -1.0f32)
+    assert(f16_to_f32(0x4000) == 2.0f32)
+    assert(f16_to_f32(0x3800) == 0.5f32)
+
     let ram = Vec.with_capacity<u8>(8)
-    // Little-endian within 16-bit word: 0xFFE4 = -28 (Heady Metal off-screen entry Y!)
     ram.push(0xE4)
     ram.push(0xFF)
     ram.push(0x34)
     ram.push(0x12)
-    assert wram_s16(ram.view_of(), 0) == -28
-    assert wram_u16(ram.view_of(), 2) == 0x1234
-    assert wram_u8(ram.view_of(), 2) == 0x12
-    assert wram_u8(ram.view_of(), 3) == 0x34
+    ram.push(0x78)
+    ram.push(0x56)
+    ram.push(0x00)
+    ram.push(0x00)
+    assert(wram_s16(ram.view_of(), 0) == -28)
+    assert(wram_u32(ram.view_of(), 2) == 0x12345678)
+    assert(wram_u8(ram.view_of(), 0) == 0xFF)
 }

@@ -64,3 +64,15 @@ Clean-room reinforcement learning and Go-Explore harness for the real Sega Mega 
   - Node.js V8 (`inference.js`, FP16): **683.4 us/step**
   - WASM check (`blood build kc --target wasm32-unknown-unknown --emit cdylib`): compiled IR/objects cleanly and stopped only at missing `wasm-ld` (`brew install lld`).
 
+## Phase 7 - Blood `cdylib` Engine (`libkc.dylib`) and SIL-DAPG Hardening
+
+- **Architecture decision (design fork).** Compared standalone Blood libretro workers, Blood `cdylib` inside `stable-retro`, pure Python plus Blood WASM, and Blood multi-stage Go-Explore. Adopted **Blood `cdylib` (`blood/src/kc.blood` -> `libkc.dylib`) plus fixed RL** because `stable-retro` already handles libretro globals and `.bk2` recording while Blood eliminates Python WRAM extraction and single-stream inference overhead across both training workers and parallel eval.
+- **Blood `cdylib` parity and speed (`src/blood_kernel.py`).** Ported the complete 439-float 68k WRAM extractor (`kc_extract_obs`) and stateless zero-allocation 938k SIMD forward pass (`kc_forward_f32`, `kc_step_ram_f32`) into `blood/src/kc.blood` (`blood test` 1/1, `blood lint` 0 findings). Verified across 320 live Genesis Plus GX frames (`max_obs_err = 0.00e+00`, `max_logit_err = 1.42e-05`, `320/320` argmax match, `trap = 0`) at **104.8 us/step** vs **298.3 us/step** in Python+PyTorch (**2.85x faster**).
+- **26-seed parallel Blood eval (`src/blood_eval.py`).** Cut closed-loop multi-seed evaluation from **136 s** to **9.13 s** (**14.9x faster**).
+- **M5 backward benchmark.** 4-epoch GRU PPO backward (`B=8, T=256`) ran **2.16x faster on M5 CPU** (`183.1 ms`, `11,187 sps`) than MPS (`395.7 ms`, `5,176 sps`).
+- **RL diagnosis and SIL-DAPG breakthrough (`src/train_blood_sil_ppo.py`).** Pure on-policy PPO (`src/train_blood_ppo.py`) unlearned the 1-pixel warp corridor by update 30 because negative advantages on failing sticky rollouts and `T_anc=1.5` pulled logits off-corridor. Switching to **Blood-powered Self-Imitation + Demo-Anchored PPO (`checkpoints/blood_sil_v1/best.pt`)** — harvesting verified noisy-win recoveries across 8 `libkc.dylib` workers while anchoring on the canonical clean core and ratcheting on the 9-second 26-seed Blood eval — pushed:
+  - Full Any% startup jitter (0-10 frames): **33.3% -> 100.0% (6/6)** (6x original baseline).
+  - Full Any% 1% sticky jitter: **0% -> 16.7% (1/6)** (first full-game closed-loop win under live sticky drops).
+  - BLW1 10% sticky jitter: **16.7% -> 83.3% (5/6)**.
+  - Full Any% clean: **100.0% (3/3)** deathless in **10,966 frames** (182.8 s, 3 lives left, `Game_Mode == 0x30`), plus **100.0% (3/3)** unseen stock `BlueLakeWoods2`.
+

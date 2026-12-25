@@ -23,3 +23,4 @@ campaigns/
 *.gif
 .colab-config.json
 blood/.blood/
+blood/build/
