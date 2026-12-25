@@ -49,8 +49,8 @@ def _init_worker(state_name: str) -> None:
     _WORKER_ENV.reset()
 
 
-def make_cell_key(st: KidState, mode: str, heady_y: int = 0) -> tuple[int, ...]:
-    """Coarse cell key that avoids aliasing across levels, helmets, warps, and bosses."""
+def make_cell_key(st: KidState, mode: str, heady_y: int = 0, teleports: int = 0) -> tuple[int, ...]:
+    """Coarse cell key that avoids aliasing across levels, helmets, warps, teleports, and bosses."""
     if st.is_ending:
         return (999, 0, 0, 0, 0)
     if not st.in_game:
@@ -73,9 +73,9 @@ def make_cell_key(st: KidState, mode: str, heady_y: int = 0) -> tuple[int, ...]:
         return (st.level_id, st.kid_x // 32, st.kid_y // 32, st.boss_hp, min(st.lives, 3), min(st.hp, 2))
 
     if 0 < st.telepad_timer < 90:
-        return (st.level_id, st.kid_x // 24, st.kid_y // 24, 900 + st.telepad_timer // 15, st.helmet)
+        return (st.level_id, st.kid_x // 24, st.kid_y // 24, 900 + st.telepad_timer // 15, min(teleports, 4))
 
-    return (st.level_id, st.kid_x // 24, st.kid_y // 24, st.helmet, min(st.lives, 5))
+    return (st.level_id, st.kid_x // 24, st.kid_y // 24, st.helmet, min(teleports, 4), min(st.lives, 5))
 
 
 def score_state(
@@ -84,6 +84,7 @@ def score_state(
     level_order: dict[int, int],
     total_frames: int,
     heady_pos: tuple[int, int, int] = (256, 40, 450),
+    teleports: int = 0,
 ) -> float:
     """Monotonic-ish progress score used to pick better trajectories into the same cell."""
     if st.is_ending:
@@ -135,7 +136,8 @@ def score_state(
     max_dist = max(float(st.level_w_px + st.level_h_px), 1000.0)
     prog = max(0.0, max_dist - dist_flag)
     tp_bonus = (90 - st.telepad_timer) * 12.0 if (0 < st.telepad_timer < 90) else 0.0
-    return base + prog + tp_bonus + st.lives * 80.0 + st.hp * 20.0 - total_frames * 0.005
+    # Universal multi-tier telepad bonus: taking a telepad unlocks a higher tier in the level!
+    return base + prog + min(teleports, 4) * 3500.0 + tp_bonus + st.lives * 80.0 + st.hp * 20.0 - total_frames * 0.005
 
 
 def _append_rle(trace: list[tuple[int, int]], a_idx: int, count: int) -> None:
@@ -177,6 +179,7 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
         base_trace,
         base_frames,
         base_lives,
+        base_teleports,
         mode,
         level_order,
         n_bursts,
@@ -199,6 +202,8 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
         trace = list(base_trace)
         cur_frames = base_frames
         prev_level = st0.level_id
+        cur_teleports = base_teleports
+        last_x, last_y = st0.kid_x, st0.kid_y
 
         # Pick action weights and hold lengths for this burst
         # Only enter micro-crawl warp mode once Kid is actually standing ON the prize block (y <= 104)!
@@ -242,6 +247,10 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                 recorded += 1
                 ram = env.get_ram()
                 st = read_state(ram)
+                if st.in_game and st.kid_alive and st.level_id == prev_level:
+                    if abs(st.kid_x - last_x) + abs(st.kid_y - last_y) > 260:
+                        cur_teleports += 1
+                    last_x, last_y = st.kid_x, st.kid_y
 
                 # Stop early on life loss (unless we transitioned to a new level or ending!)
                 if st.lives < base_lives and st.level_id == prev_level and not st.is_ending:
@@ -253,8 +262,8 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                 # On boss levels, sample IMMEDIATELY whenever boss_hp decreases!
                 hp_info = read_heady_pos(ram) if st.level_id == LEVEL_PLETHORA else (256, 40, 450)
                 if st.level_id in BOSS_LEVELS and st.boss_hp < st0.boss_hp and st.in_game and st.kid_alive:
-                    key = make_cell_key(st, mode, hp_info[1])
-                    sc = score_state(st, mode, level_order, cur_frames, hp_info)
+                    key = make_cell_key(st, mode, hp_info[1], cur_teleports)
+                    sc = score_state(st, mode, level_order, cur_frames, hp_info, cur_teleports)
                     prev_entry = local_best.get(key)
                     if prev_entry is None or sc > prev_entry[0]:
                         snap = zlib.compress(env.em.get_state(), level=1)
@@ -272,6 +281,7 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                             "boss_hp": st.boss_hp,
                             "score": st.score,
                             "frames": cur_frames,
+                            "teleports": cur_teleports,
                         }
                         local_best[key] = (sc, cur_frames, snap, t_copy, meta)
 
@@ -286,9 +296,12 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                     if mode == "any_percent" and prev_level == LEVEL_BLW2 and st.level_id == 0x02:
                         dead = True
                         break
+                    if st.level_id != prev_level:
+                        cur_teleports = 0
+                        last_x, last_y = st.kid_x, st.kid_y
                     hp_after = read_heady_pos(env.get_ram()) if st.level_id == LEVEL_PLETHORA else (256, 40, 450)
-                    key = make_cell_key(st, mode, hp_after[1])
-                    sc = score_state(st, mode, level_order, cur_frames, hp_after)
+                    key = make_cell_key(st, mode, hp_after[1], cur_teleports)
+                    sc = score_state(st, mode, level_order, cur_frames, hp_after, cur_teleports)
                     prev_entry = local_best.get(key)
                     if prev_entry is None or sc > prev_entry[0]:
                         snap = zlib.compress(env.em.get_state(), level=1)
@@ -303,6 +316,7 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                             "boss_hp": st.boss_hp,
                             "score": st.score,
                             "frames": cur_frames,
+                            "teleports": cur_teleports,
                         }
                         local_best[key] = (sc, cur_frames, snap, list(trace), meta)
                     prev_level = st.level_id
@@ -314,8 +328,8 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                 # Sample cell every hold (or every frame near the 1px Plethora warp!)
                 if near_warp or (recorded == hold):
                     if st.in_game and st.kid_alive:
-                        key = make_cell_key(st, mode, hp_info[1])
-                        sc = score_state(st, mode, level_order, cur_frames, hp_info)
+                        key = make_cell_key(st, mode, hp_info[1], cur_teleports)
+                        sc = score_state(st, mode, level_order, cur_frames, hp_info, cur_teleports)
                         prev_entry = local_best.get(key)
                         if prev_entry is None or sc > prev_entry[0]:
                             snap = zlib.compress(env.em.get_state(), level=1)
@@ -333,6 +347,7 @@ def _run_bursts(args: tuple) -> tuple[int, list[tuple]]:
                                 "boss_hp": st.boss_hp,
                                 "score": st.score,
                                 "frames": cur_frames,
+                                "teleports": cur_teleports,
                             }
                             local_best[key] = (sc, cur_frames, snap, t_copy, meta)
 
@@ -500,6 +515,7 @@ def run_go_explore(
                             c.trace,
                             c.frames,
                             c.meta["lives"],
+                            c.meta.get("teleports", 0),
                             mode,
                             level_order,
                             bursts_per_task,
@@ -590,6 +606,7 @@ def run_go_explore(
                         c.trace,
                         c.frames,
                         c.meta["lives"],
+                        c.meta.get("teleports", 0),
                         mode,
                         level_order,
                         bursts_per_task,

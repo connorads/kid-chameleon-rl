@@ -42,7 +42,9 @@ Clean-room reinforcement learning and Go-Explore harness for the real Sega Mega 
   - `blw2_warp`: **100%** clean (3/3), **16.7%** startup jitter (1/6), **0%** sticky-action jitter (bottleneck at the 1-pixel `(2515, 95)` warp and narrow `[P]` blocks).
   - `plethora`: **100%** clean (3/3), **33.3%** startup jitter (2/6), **16.7%** at 1% sticky-action jitter (1/6, `min_bhp=0`).
 
-## Phase 5 - No-Warp Main Route Probe
+## Phase 5 - Critic Calibration, Main-Route Telepad Fix, and Export
 
-- **Chained Go-Explore (`scripts/main_route_chain.py`).** Cleared `0x00` (`BlueLakeWoods1`) in 19.9 s and reached the `0x01` (`BlueLakeWoods2`) lower-cave telepad `(2520, 575)` within 66 s.
-- **Topology finding.** Straight-line Manhattan distance to `(flag_x, flag_y)` stalls multi-tier telepad stages because arriving at the upper sky path `(445, 130)` scores lower than standing on the lower telepad `(2520, 575)`. Scaling cleanly across the 100-stage non-warp route requires telepad-count or graph-distance frontier scoring.
+- **Decoupled critic calibration (`src/train_native_ppo.py`, `checkpoints/native_ppo_v2/best.pt`).** Trained the decoupled 410,735-param critic for 122,880 native 30 Hz steps across 12 curriculum states (including the unseen stock `BlueLakeWoods2` start) with zero actor drift (`kl = 0.0000`, `v_loss: 1.729 -> 0.221`, `fullClean = WIN`).
+- **Universal telepad-aware Go-Explore (`src/go_explore.py`, `archives/main_route_tp`).** Tracking intra-stage teleports (`abs(dx) + abs(dy) > 260`) unblocked Blue Lake Woods 2's normal route, clearing `0x00` (15.4 s) and `0x01` (60.7 s) into Stage 3 (`0x02`, Highwater Pass 1, acquiring Juggernaut helmet `hlm=7`).
+- **Clean-room Hugging Face & browser export (`scripts/export_hf.py`).** Exported zero-pickle `model.safetensors` (3.76 MB), packed `policy_fp16.bin` (1.79 MiB), `policy_meta.json`, zero-dependency `inference.js`, `hero.png`, `demo.gif`, and `robustness_chart.png` to `/Users/connorads/git/kid-chameleon-rl-hf`. Verified Node.js FP16 parity across 300 real sequential frames (**100%** argmax match, `8.5e-3` max logit error, `3.0e-3` max value error, `0.63 ms/step`).
+
