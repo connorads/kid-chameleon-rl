@@ -1,0 +1,14 @@
+[project]
+name = "kid-chameleon-rl"
+version = "0.1.0"
+description = "Go-Explore archive search and policy distillation for Sega Mega Drive Kid Chameleon"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "stable-retro>=0.9.5",
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "torch>=2.4",
+]
+
+[tool.uv]
+package = false

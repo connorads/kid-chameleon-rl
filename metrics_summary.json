@@ -1,0 +1,198 @@
+{
+  "verified_at_sec": 124.5,
+  "unified_neural_policy": {
+    "checkpoint": "checkpoints/native_dagger_v3/best.pt",
+    "architecture": "Decoupled StructKidPolicy (ResMLP-GRU, 439-dim 68k WRAM obs, 12 actions, fs=2 / 30Hz)",
+    "params": 938473,
+    "continuous_bk2_verification": {
+      "won": true,
+      "game_mode": "0x30",
+      "lives_remaining": 3,
+      "score": 44380,
+      "decisions": 4095,
+      "total_frames_to_ending": 10988,
+      "duration_sec_60hz": 183.13,
+      "stages_cleared": [
+        "0x00->0x01",
+        "0x01->0x33",
+        "0x33->0x33",
+        "Plethora(HeadyMetal)->EndSequence"
+      ],
+      "bk2_files": []
+    },
+    "robustness_matrix": {
+      "full_anypct": {
+        "clean_0pct": {
+          "wins": 3,
+          "episodes": 3,
+          "win_rate": 1.0,
+          "min_boss_hp": 0
+        },
+        "start_jitter_0_10f": {
+          "wins": 1,
+          "episodes": 6,
+          "win_rate": 0.1667,
+          "min_boss_hp": 0
+        },
+        "sticky_1pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_2pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_5pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_10pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        }
+      },
+      "blw1": {
+        "clean_0pct": {
+          "wins": 3,
+          "episodes": 3,
+          "win_rate": 1.0,
+          "min_boss_hp": 37
+        },
+        "start_jitter_0_10f": {
+          "wins": 6,
+          "episodes": 6,
+          "win_rate": 1.0,
+          "min_boss_hp": 37
+        },
+        "sticky_1pct": {
+          "wins": 4,
+          "episodes": 6,
+          "win_rate": 0.6667,
+          "min_boss_hp": 37
+        },
+        "sticky_2pct": {
+          "wins": 3,
+          "episodes": 6,
+          "win_rate": 0.5,
+          "min_boss_hp": 37
+        },
+        "sticky_5pct": {
+          "wins": 4,
+          "episodes": 6,
+          "win_rate": 0.6667,
+          "min_boss_hp": 37
+        },
+        "sticky_10pct": {
+          "wins": 4,
+          "episodes": 6,
+          "win_rate": 0.6667,
+          "min_boss_hp": 37
+        }
+      },
+      "blw2_warp": {
+        "clean_0pct": {
+          "wins": 3,
+          "episodes": 3,
+          "win_rate": 1.0,
+          "min_boss_hp": 37
+        },
+        "start_jitter_0_10f": {
+          "wins": 1,
+          "episodes": 6,
+          "win_rate": 0.1667,
+          "min_boss_hp": 37
+        },
+        "sticky_1pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_2pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_5pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_10pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        }
+      },
+      "plethora": {
+        "clean_0pct": {
+          "wins": 3,
+          "episodes": 3,
+          "win_rate": 1.0,
+          "min_boss_hp": 0
+        },
+        "start_jitter_0_10f": {
+          "wins": 2,
+          "episodes": 6,
+          "win_rate": 0.3333,
+          "min_boss_hp": 0
+        },
+        "sticky_1pct": {
+          "wins": 1,
+          "episodes": 6,
+          "win_rate": 0.1667,
+          "min_boss_hp": 0
+        },
+        "sticky_2pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 29
+        },
+        "sticky_5pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 29
+        },
+        "sticky_10pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 36
+        }
+      }
+    }
+  },
+  "pure_ppo_zero_demo_blw1": {
+    "checkpoint": "checkpoints/ppo_blw1_v3/best.pt",
+    "architecture": "StructKidPolicy (ResMLP-GRU, 578k params, fs=3 / 20Hz, zero demonstrations)",
+    "best_eval": {
+      "update": 450,
+      "steps": 460800,
+      "clean_win": 1.0,
+      "clean_max_x": 3180.0,
+      "clean_min_bhp": 37,
+      "jit10_win": 0.5,
+      "jit10_max_x": 2815.0,
+      "jit10_min_bhp": 37
+    }
+  },
+  "phase1_go_explore_anypct": {
+    "trace": "archives/plethora_boss_run5/best_trace.json",
+    "frames": 15383,
+    "lives_remaining": 3,
+    "game_mode": "0x30"
+  }
+}
