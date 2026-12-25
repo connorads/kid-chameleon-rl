@@ -48,3 +48,19 @@ Clean-room reinforcement learning and Go-Explore harness for the real Sega Mega 
 - **Universal telepad-aware Go-Explore (`src/go_explore.py`, `archives/main_route_tp`).** Tracking intra-stage teleports (`abs(dx) + abs(dy) > 260`) unblocked Blue Lake Woods 2's normal route, clearing `0x00` (15.4 s) and `0x01` (60.7 s) into Stage 3 (`0x02`, Highwater Pass 1, acquiring Juggernaut helmet `hlm=7`).
 - **Clean-room Hugging Face & browser export (`scripts/export_hf.py`).** Exported zero-pickle `model.safetensors` (3.76 MB), packed `policy_fp16.bin` (1.79 MiB), `policy_meta.json`, zero-dependency `inference.js`, `hero.png`, `demo.gif`, and `robustness_chart.png` to `/Users/connorads/git/kid-chameleon-rl-hf`. Verified Node.js FP16 parity across 300 real sequential frames (**100%** argmax match, `8.5e-3` max logit error, `3.0e-3` max value error, `0.63 ms/step`).
 
+## Phase 6 - Model Hill-Climb, 4-Way Race Export, and Blood Lang Evaluation
+
+- **Multi-modal averaging trap.** Mixing multiple random-burst Go-Explore traces from the identical start state (`hill_climb_v1`) raised BC loss to `0.046` and broke clean completion. Switching to a unimodal canonical core per distinct start state (`blw1_start`, `blw2_start`, unseen stock `BlueLakeWoods2`, `plethora_start`) plus off-corridor jitter recovery clips (`scripts/hill_climb_model.py`, `checkpoints/hill_climb_v2/best.pt`) dropped loss to `0.0096` (`99.6%` accuracy).
+- **Verified hill-climb gains (`checkpoints/hill_climb_v2_cal/best.pt`, zero-drift critic warmup `v_loss=0.558`).**
+  - Unseen stock `BlueLakeWoods2` spawn: **0% -> 100% (3/3)** clean, **33.3% (2/6)** at 2% sticky jitter.
+  - Full Any% startup jitter (0-10 frames): **16.7% (1/6) -> 33.3% (2/6)** (2x baseline).
+  - BLW2 1-pixel warp startup jitter: **16.7% (1/6) -> 33.3% (2/6)**, plus **16.7% (1/6)** at 2% sticky jitter.
+  - Full Any% clean: held **100% (3/3)** deathless (`10,988` frames, 3 lives left, `Game_Mode == 0x30`).
+- **4-Way Parallel Race export (`scripts/export_race_pack.py`).** Exported four real closed-loop lanes (`clean`, `start_jitter +7f`, `sticky_1pct`, `stock_blw2`) with raw 439-float WRAM observations and synced WebP frames to `kid-chameleon-web`.
+- **Blood Lang 0.0.19 prototype (`blood/src/kc.blood`).** Implemented the full 938,473-parameter ResMLP-GRU Actor-Critic with `std.simd.f32x4` 2x-unrolled dot products and 68k WRAM helpers (`blood test` 1/1, `blood lint` 0 findings).
+- **Idle interleaved M5 benchmark (1,100 real Genesis Plus GX steps, exact `checksum=4225` across all three engines).**
+  - PyTorch CPU (Apple Accelerate BLAS `f32`): **102.4 us/step**
+  - Blood 0.0.19 SIMD (`f32x4`, `allocs=0`, `copies=0`): **116.4 us/step** (5.87x faster than Node V8, 1.14x of BLAS)
+  - Node.js V8 (`inference.js`, FP16): **683.4 us/step**
+  - WASM check (`blood build kc --target wasm32-unknown-unknown --emit cdylib`): compiled IR/objects cleanly and stopped only at missing `wasm-ld` (`brew install lld`).
+

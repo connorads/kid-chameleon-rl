@@ -1,7 +1,7 @@
 {
-  "verified_at_sec": 124.5,
+  "verified_at_sec": 136.0,
   "unified_neural_policy": {
-    "checkpoint": "checkpoints/native_dagger_v3/best.pt",
+    "checkpoint": "checkpoints/hill_climb_v2_cal/best.pt",
     "architecture": "Decoupled StructKidPolicy (ResMLP-GRU, 439-dim 68k WRAM obs, 12 actions, fs=2 / 30Hz)",
     "params": 938473,
     "continuous_bk2_verification": {
@@ -18,7 +18,9 @@
         "0x33->0x33",
         "Plethora(HeadyMetal)->EndSequence"
       ],
-      "bk2_files": []
+      "bk2_files": [
+        "KidChameleon-Genesis-v0-BlueLakeWoods1-000000.bk2"
+      ]
     },
     "robustness_matrix": {
       "full_anypct": {
@@ -29,9 +31,9 @@
           "min_boss_hp": 0
         },
         "start_jitter_0_10f": {
-          "wins": 1,
+          "wins": 2,
           "episodes": 6,
-          "win_rate": 0.1667,
+          "win_rate": 0.3333,
           "min_boss_hp": 0
         },
         "sticky_1pct": {
@@ -67,9 +69,9 @@
           "min_boss_hp": 37
         },
         "start_jitter_0_10f": {
-          "wins": 6,
+          "wins": 3,
           "episodes": 6,
-          "win_rate": 1.0,
+          "win_rate": 0.5,
           "min_boss_hp": 37
         },
         "sticky_1pct": {
@@ -79,25 +81,63 @@
           "min_boss_hp": 37
         },
         "sticky_2pct": {
-          "wins": 3,
+          "wins": 4,
           "episodes": 6,
-          "win_rate": 0.5,
+          "win_rate": 0.6667,
           "min_boss_hp": 37
         },
         "sticky_5pct": {
-          "wins": 4,
+          "wins": 5,
           "episodes": 6,
-          "win_rate": 0.6667,
+          "win_rate": 0.8333,
           "min_boss_hp": 37
         },
         "sticky_10pct": {
-          "wins": 4,
+          "wins": 1,
           "episodes": 6,
-          "win_rate": 0.6667,
+          "win_rate": 0.1667,
           "min_boss_hp": 37
         }
       },
       "blw2_warp": {
+        "clean_0pct": {
+          "wins": 3,
+          "episodes": 3,
+          "win_rate": 1.0,
+          "min_boss_hp": 37
+        },
+        "start_jitter_0_10f": {
+          "wins": 2,
+          "episodes": 6,
+          "win_rate": 0.3333,
+          "min_boss_hp": 37
+        },
+        "sticky_1pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_2pct": {
+          "wins": 1,
+          "episodes": 6,
+          "win_rate": 0.1667,
+          "min_boss_hp": 37
+        },
+        "sticky_5pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        },
+        "sticky_10pct": {
+          "wins": 0,
+          "episodes": 6,
+          "win_rate": 0.0,
+          "min_boss_hp": 37
+        }
+      },
+      "stock_blw2": {
         "clean_0pct": {
           "wins": 3,
           "episodes": 3,
@@ -111,15 +151,15 @@
           "min_boss_hp": 37
         },
         "sticky_1pct": {
-          "wins": 0,
+          "wins": 1,
           "episodes": 6,
-          "win_rate": 0.0,
+          "win_rate": 0.1667,
           "min_boss_hp": 37
         },
         "sticky_2pct": {
-          "wins": 0,
+          "wins": 2,
           "episodes": 6,
-          "win_rate": 0.0,
+          "win_rate": 0.3333,
           "min_boss_hp": 37
         },
         "sticky_5pct": {
@@ -158,19 +198,19 @@
           "wins": 0,
           "episodes": 6,
           "win_rate": 0.0,
-          "min_boss_hp": 29
+          "min_boss_hp": 31
         },
         "sticky_5pct": {
           "wins": 0,
           "episodes": 6,
           "win_rate": 0.0,
-          "min_boss_hp": 29
+          "min_boss_hp": 31
         },
         "sticky_10pct": {
           "wins": 0,
           "episodes": 6,
           "win_rate": 0.0,
-          "min_boss_hp": 36
+          "min_boss_hp": 37
         }
       }
     }

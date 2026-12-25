@@ -1,0 +1,5 @@
+Package {
+    name: "kc"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["kc_*"] }
+}

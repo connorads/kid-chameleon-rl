@@ -12,6 +12,7 @@ Re-verifies on stock stable-retro (Genesis Plus GX, KidChameleon-Genesis-v0):
 """
 from __future__ import annotations
 
+import argparse
 import json
 import time
 import zlib
@@ -117,18 +118,37 @@ def verify_continuous_bk2_with_cutscene(model: StructKidPolicy, out_dir: Path) -
 
 
 def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--ckpt", default="checkpoints/hill_climb_v2_cal/best.pt")
+    p.add_argument("--seed-dir", default="checkpoints/hill_climb_v2")
+    p.add_argument("--out-json", default="metrics_summary.json")
+    args = p.parse_args()
+
     t0 = time.perf_counter()
-    ckpt_dir = Path("checkpoints/native_dagger_v3")
-    sd = torch.load(ckpt_dir / "best.pt", map_location="cpu", weights_only=True)
+    ckpt_path = Path(args.ckpt)
+    seed_dir = Path(args.seed_dir)
+    sd = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     model = StructKidPolicy()
     model.load_state_dict(sd["model"])
     model.eval()
 
-    blw1_z = (ckpt_dir / "blw1_start.state.z").read_bytes()
-    blw2_z = (ckpt_dir / "blw2_start.state.z").read_bytes()
-    pleth_z = (ckpt_dir / "plethora_start.state.z").read_bytes()
+    blw1_z = (seed_dir / "blw1_start.state.z").read_bytes()
+    blw2_z = (seed_dir / "blw2_start.state.z").read_bytes()
+    pleth_z = (seed_dir / "plethora_start.state.z").read_bytes()
+    stock_blw2_p = seed_dir / "stock_blw2.state.z"
+    if stock_blw2_p.exists():
+        stock_blw2_z = stock_blw2_p.read_bytes()
+    else:
+        env_s = retro.make("KidChameleon-Genesis-v0", state="BlueLakeWoods2", render_mode=None)
+        env_s.reset()
+        st_s = read_state(env_s.get_ram())
+        while not (st_s.in_game and st_s.kid_alive):
+            env_s.step(ACTION_TABLE[0])
+            st_s = read_state(env_s.get_ram())
+        stock_blw2_z = zlib.compress(env_s.em.get_state(), level=1)
+        env_s.close()
 
-    print("1) Verifying fresh continuous .bk2 full-game win + EndSequence cutscene...", flush=True)
+    print(f"1) Verifying fresh continuous .bk2 full-game win + EndSequence cutscene ({ckpt_path})...", flush=True)
     bk2_res = verify_continuous_bk2_with_cutscene(model, Path("replays/final_neural_win"))
     print("  Continuous .bk2 result:", json.dumps(bk2_res, indent=2), flush=True)
 
@@ -138,6 +158,7 @@ def main() -> None:
         ("full_anypct", blw1_z, None, True),
         ("blw1", blw1_z, LEVEL_BLW2, False),
         ("blw2_warp", blw2_z, LEVEL_PLETHORA, False),
+        ("stock_blw2", stock_blw2_z, LEVEL_PLETHORA, False),
         ("plethora", pleth_z, None, True),
     ]
     eval_configs = [
@@ -181,7 +202,7 @@ def main() -> None:
     summary = {
         "verified_at_sec": round(time.perf_counter() - t0, 1),
         "unified_neural_policy": {
-            "checkpoint": "checkpoints/native_dagger_v3/best.pt",
+            "checkpoint": str(ckpt_path),
             "architecture": "Decoupled StructKidPolicy (ResMLP-GRU, 439-dim 68k WRAM obs, 12 actions, fs=2 / 30Hz)",
             "params": model.param_count(),
             "continuous_bk2_verification": bk2_res,
@@ -199,8 +220,8 @@ def main() -> None:
             "game_mode": "0x30",
         },
     }
-    Path("metrics_summary.json").write_text(json.dumps(summary, indent=2))
-    print("\nSaved metrics_summary.json cleanly!", flush=True)
+    Path(args.out_json).write_text(json.dumps(summary, indent=2))
+    print(f"\nSaved {args.out_json} cleanly!", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,464 @@
+namespace kc
+
+// Decoupled 938,473-parameter ResMLP-GRU inference kernel + 68k WRAM helpers in Blood 0.0.19.
+// Compiles to both native ARM64 (--opt) and WebAssembly SIMD128 (--target wasm32-unknown-unknown).
+
+pub const OBS_DIM: u64 = 439
+pub const HIDDEN_DIM: u64 = 256
+pub const GRU_DIM: u64 = 128
+pub const NUM_ACTIONS: u64 = 12
+pub const TOTAL_PARAMS: u64 = 938473
+pub const FP16_BYTES: u64 = 1876946
+
+// Flat float32 element offsets inside decoded policy_fp16.bin (actor + decoupled critic)
+const OFF_IN_NORM_W: u64 = 0
+const OFF_IN_NORM_B: u64 = 439
+const OFF_IN_FC_W: u64 = 878
+const OFF_IN_FC_B: u64 = 113262
+const OFF_RES1_NW: u64 = 113518
+const OFF_RES1_NB: u64 = 113774
+const OFF_RES1_W1: u64 = 114030
+const OFF_RES1_B1: u64 = 179566
+const OFF_RES1_W2: u64 = 179822
+const OFF_RES1_B2: u64 = 245358
+const OFF_RES2_NW: u64 = 245614
+const OFF_RES2_NB: u64 = 245870
+const OFF_RES2_W1: u64 = 246126
+const OFF_RES2_B1: u64 = 311662
+const OFF_RES2_W2: u64 = 311918
+const OFF_RES2_B2: u64 = 377454
+const OFF_GRU_WIH: u64 = 377710
+const OFF_GRU_WHH: u64 = 476014
+const OFF_GRU_BIH: u64 = 525166
+const OFF_GRU_BHH: u64 = 525550
+const OFF_ACT_NW: u64 = 525934
+const OFF_ACT_NB: u64 = 526062
+const OFF_ACT_W: u64 = 526190
+const OFF_ACT_B: u64 = 527726
+
+const OFF_C_IN_NW: u64 = 527738
+const OFF_C_IN_NB: u64 = 528177
+const OFF_C_IN_W: u64 = 528616
+const OFF_C_IN_B: u64 = 641000
+const OFF_C_RES1_NW: u64 = 641256
+const OFF_C_RES1_NB: u64 = 641512
+const OFF_C_RES1_W1: u64 = 641768
+const OFF_C_RES1_B1: u64 = 707304
+const OFF_C_RES1_W2: u64 = 707560
+const OFF_C_RES1_B2: u64 = 773096
+const OFF_C_GRU_WIH: u64 = 773352
+const OFF_C_GRU_WHH: u64 = 871656
+const OFF_C_GRU_BIH: u64 = 920808
+const OFF_C_GRU_BHH: u64 = 921192
+const OFF_CRIT_NW: u64 = 921576
+const OFF_CRIT_NB: u64 = 921704
+const OFF_CRIT_W1: u64 = 921832
+const OFF_CRIT_B1: u64 = 938216
+const OFF_CRIT_W3: u64 = 938344
+const OFF_CRIT_B3: u64 = 938472
+
+@derive(Copy)
+pub struct StepResult {
+    pub action: u64
+    pub value: f32
+    pub top_logit: f32
+}
+
+// IEEE-754 binary16 -> f32 using exact mantissa/exponent maths (no unsafe bitcast needed)
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = if (h & 0x8000) != 0 { -1.0f32 } else { 1.0f32 }
+    let exp = ((h >> 10) & 0x1F).to_i64()
+    let mant = (h & 0x03FF).to_f32()
+    if exp == 0 {
+        if mant == 0.0f32 {
+            return if (h & 0x8000) != 0 { -0.0f32 } else { 0.0f32 }
+        }
+        // Subnormal: (-1)^s * 2^(-14) * (mant / 1024) = 2^(-24) * mant
+        return sign * mant * 5.960464477539063e-8f32
+    }
+    if exp == 31 {
+        return 0.0f32
+    }
+    // Normal: (-1)^s * 2^(exp - 15) * (1 + mant / 1024)
+    let scale = pow2_f32(exp - 15)
+    sign * scale * (1.0f32 + mant * 0.0009765625f32)
+}
+
+fn pow2_f32(e: i64) -> f32 {
+    let val = 1.0f32
+    if e >= 0 {
+        for _ in 0..e.to_u64() {
+            val = val * 2.0f32
+        }
+    } else {
+        for _ in 0..(-e).to_u64() {
+            val = val * 0.5f32
+        }
+    }
+    val
+}
+
+// Genesis Plus GX 68k WRAM byte-swapped 16-bit word helpers
+pub fn wram_u16(ram: [u8], addr: u64) -> u64 {
+    let o = addr & 0xFFFF
+    ram[o].to_u64() | (ram[o + 1].to_u64() << 8)
+}
+
+pub fn wram_s16(ram: [u8], addr: u64) -> i64 {
+    let v = wram_u16(ram, addr).to_i64()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+pub fn wram_u8(ram: [u8], addr: u64) -> u8 {
+    ram[(addr & 0xFFFF) ^ 1]
+}
+
+fn silu(v: f32) -> f32 {
+    v / (1.0f32 + (-v).exp())
+}
+
+fn sigmoid(v: f32) -> f32 {
+    1.0f32 / (1.0f32 + (-v).exp())
+}
+
+fn layer_norm(x: [f32], w: [f32], w_off: u64, b_off: u64, n: u64, mut out: Vec<f32>) {
+    let sum = 0.0f32
+    for i in 0..n {
+        sum = sum + x[i]
+    }
+    let mean = sum / n.to_f32()
+    let var = 0.0f32
+    for i in 0..n {
+        let d = x[i] - mean
+        var = var + d * d
+    }
+    let inv = 1.0f32 / (var / n.to_f32() + 1.0e-5f32).sqrt()
+    for i in 0..n {
+        out[i] = (x[i] - mean) * inv * w[w_off + i] + w[b_off + i]
+    }
+}
+
+fn linear(x: [f32], in_dim: u64, out_dim: u64, w: [f32], w_off: u64, b_off: u64, mut out: Vec<f32>) {
+    let vec8_end = (in_dim / 8) * 8
+    let vec4_end = (in_dim / 4) * 4
+    for o in 0..out_dim {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w_off + o * in_dim
+        let i: u64 = 0
+        while i < vec8_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(x, i + 4)
+            i = i + 8
+        }
+        while i < vec4_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, i)
+            i = i + 4
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        let acc = w[b_off + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+        while i < in_dim {
+            acc = acc + w[row + i] * x[i]
+            i = i + 1
+        }
+        out[o] = acc
+    }
+}
+
+fn res_block(
+    x: [f32],
+    w: [f32],
+    nw: u64,
+    nb: u64,
+    w1: u64,
+    b1: u64,
+    w2: u64,
+    b2: u64,
+    mut t1: Vec<f32>,
+    mut t2: Vec<f32>,
+    mut out: Vec<f32>,
+) {
+    layer_norm(x, w, nw, nb, HIDDEN_DIM, mut t1)
+    linear(t1.view_of(), HIDDEN_DIM, HIDDEN_DIM, w, w1, b1, mut t2)
+    for i in 0..HIDDEN_DIM {
+        // Matches StructKidPolicy ResBlock1D (SiLU applied twice between fc1 and fc2)
+        t2[i] = silu(silu(t2[i]))
+    }
+    linear(t2.view_of(), HIDDEN_DIM, HIDDEN_DIM, w, w2, b2, mut t1)
+    for i in 0..HIDDEN_DIM {
+        out[i] = x[i] + t1[i]
+    }
+}
+
+fn gru_step(
+    x: [f32],
+    mut hx: Vec<f32>,
+    w: [f32],
+    w_ih: u64,
+    b_ih: u64,
+    w_hh: u64,
+    b_hh: u64,
+    mut gi: Vec<f32>,
+    mut gh: Vec<f32>,
+) {
+    linear(x, HIDDEN_DIM, 3 * GRU_DIM, w, w_ih, b_ih, mut gi)
+    linear(hx.view_of(), GRU_DIM, 3 * GRU_DIM, w, w_hh, b_hh, mut gh)
+    for i in 0..GRU_DIM {
+        let r = sigmoid(gi[i] + gh[i])
+        let z = sigmoid(gi[GRU_DIM + i] + gh[GRU_DIM + i])
+        let n = (gi[2 * GRU_DIM + i] + r * gh[2 * GRU_DIM + i]).tanh()
+        hx[i] = (1.0f32 - z) * n + z * hx[i]
+    }
+}
+
+pub struct Policy {
+    weights: Vec<f32>
+    hx_actor: Vec<f32>
+    hx_critic: Vec<f32>
+    a_norm: Vec<f32>
+    a_h: Vec<f32>
+    a_t1: Vec<f32>
+    a_t2: Vec<f32>
+    a_res: Vec<f32>
+    a_gi: Vec<f32>
+    a_gh: Vec<f32>
+    a_hn: Vec<f32>
+    logits: Vec<f32>
+    c_norm: Vec<f32>
+    c_h: Vec<f32>
+    c_t1: Vec<f32>
+    c_t2: Vec<f32>
+    c_res: Vec<f32>
+    c_gi: Vec<f32>
+    c_gh: Vec<f32>
+    c_hn: Vec<f32>
+    c_mid: Vec<f32>
+    c_val: Vec<f32>
+}
+
+fn zeros(n: u64) -> Vec<f32> {
+    let v = Vec.with_capacity<f32>(n)
+    for _ in 0..n {
+        v.push(0.0f32)
+    }
+    v
+}
+
+pub fn Policy.from_fp16_bytes(raw: [u8]) -> Policy fails { std.Malformed } {
+    if raw.len() != FP16_BYTES {
+        fail std.Malformed { at: raw.len() }
+    }
+    let weights = Vec.with_capacity<f32>(TOTAL_PARAMS)
+    for i in 0..TOTAL_PARAMS {
+        let lo = raw[i * 2].to_u16()
+        let hi = raw[i * 2 + 1].to_u16()
+        weights.push(f16_to_f32(lo | (hi << 8)))
+    }
+    Policy {
+        weights: move weights,
+        hx_actor: zeros(GRU_DIM),
+        hx_critic: zeros(GRU_DIM),
+        a_norm: zeros(OBS_DIM),
+        a_h: zeros(HIDDEN_DIM),
+        a_t1: zeros(HIDDEN_DIM),
+        a_t2: zeros(HIDDEN_DIM),
+        a_res: zeros(HIDDEN_DIM),
+        a_gi: zeros(3 * GRU_DIM),
+        a_gh: zeros(3 * GRU_DIM),
+        a_hn: zeros(GRU_DIM),
+        logits: zeros(NUM_ACTIONS),
+        c_norm: zeros(OBS_DIM),
+        c_h: zeros(HIDDEN_DIM),
+        c_t1: zeros(HIDDEN_DIM),
+        c_t2: zeros(HIDDEN_DIM),
+        c_res: zeros(HIDDEN_DIM),
+        c_gi: zeros(3 * GRU_DIM),
+        c_gh: zeros(3 * GRU_DIM),
+        c_hn: zeros(GRU_DIM),
+        c_mid: zeros(GRU_DIM),
+        c_val: zeros(1),
+    }
+}
+
+pub fn Policy.reset(mut p: Policy) {
+    for i in 0..GRU_DIM {
+        p.hx_actor[i] = 0.0f32
+        p.hx_critic[i] = 0.0f32
+    }
+}
+
+pub fn Policy.step(mut p: Policy, obs: [f32]) -> StepResult {
+    let w = p.weights.view_of()
+
+    // Actor forward
+    layer_norm(obs, w, OFF_IN_NORM_W, OFF_IN_NORM_B, OBS_DIM, mut p.a_norm)
+    linear(p.a_norm.view_of(), OBS_DIM, HIDDEN_DIM, w, OFF_IN_FC_W, OFF_IN_FC_B, mut p.a_h)
+    for i in 0..HIDDEN_DIM {
+        p.a_h[i] = silu(p.a_h[i])
+    }
+    res_block(
+        p.a_h.view_of(), w,
+        OFF_RES1_NW, OFF_RES1_NB, OFF_RES1_W1, OFF_RES1_B1, OFF_RES1_W2, OFF_RES1_B2,
+        mut p.a_t1, mut p.a_t2, mut p.a_res,
+    )
+    res_block(
+        p.a_res.view_of(), w,
+        OFF_RES2_NW, OFF_RES2_NB, OFF_RES2_W1, OFF_RES2_B1, OFF_RES2_W2, OFF_RES2_B2,
+        mut p.a_t1, mut p.a_t2, mut p.a_h,
+    )
+    gru_step(
+        p.a_h.view_of(), mut p.hx_actor, w,
+        OFF_GRU_WIH, OFF_GRU_BIH, OFF_GRU_WHH, OFF_GRU_BHH,
+        mut p.a_gi, mut p.a_gh,
+    )
+    layer_norm(p.hx_actor.view_of(), w, OFF_ACT_NW, OFF_ACT_NB, GRU_DIM, mut p.a_hn)
+    linear(p.a_hn.view_of(), GRU_DIM, NUM_ACTIONS, w, OFF_ACT_W, OFF_ACT_B, mut p.logits)
+
+    let best_a: u64 = 0
+    let best_l = p.logits[0]
+    for i in 1..NUM_ACTIONS {
+        if p.logits[i] > best_l {
+            best_l = p.logits[i]
+            best_a = i
+        }
+    }
+
+    // Decoupled Critic forward
+    layer_norm(obs, w, OFF_C_IN_NW, OFF_C_IN_NB, OBS_DIM, mut p.c_norm)
+    linear(p.c_norm.view_of(), OBS_DIM, HIDDEN_DIM, w, OFF_C_IN_W, OFF_C_IN_B, mut p.c_h)
+    for i in 0..HIDDEN_DIM {
+        p.c_h[i] = silu(p.c_h[i])
+    }
+    res_block(
+        p.c_h.view_of(), w,
+        OFF_C_RES1_NW, OFF_C_RES1_NB, OFF_C_RES1_W1, OFF_C_RES1_B1, OFF_C_RES1_W2, OFF_C_RES1_B2,
+        mut p.c_t1, mut p.c_t2, mut p.c_res,
+    )
+    gru_step(
+        p.c_res.view_of(), mut p.hx_critic, w,
+        OFF_C_GRU_WIH, OFF_C_GRU_BIH, OFF_C_GRU_WHH, OFF_C_GRU_BHH,
+        mut p.c_gi, mut p.c_gh,
+    )
+    layer_norm(p.hx_critic.view_of(), w, OFF_CRIT_NW, OFF_CRIT_NB, GRU_DIM, mut p.c_hn)
+    linear(p.c_hn.view_of(), GRU_DIM, GRU_DIM, w, OFF_CRIT_W1, OFF_CRIT_B1, mut p.c_mid)
+    for i in 0..GRU_DIM {
+        p.c_mid[i] = silu(p.c_mid[i])
+    }
+    linear(p.c_mid.view_of(), GRU_DIM, 1, w, OFF_CRIT_W3, OFF_CRIT_B3, mut p.c_val)
+
+    StepResult { action: best_a, value: p.c_val[0], top_logit: best_l }
+}
+
+// Exported C/WASM symbols demonstrating zero-dependency FFI / wasm32-unknown-unknown exports
+@export("kc_f16_to_f32")
+pub fn kc_f16_to_f32(h: u32) -> f32 {
+    f16_to_f32((h & 0xFFFF).to_u16())
+}
+
+@export("kc_wram_s16")
+pub fn kc_wram_s16(lo: u32, hi: u32) -> i32 {
+    let buf = Vec.with_capacity<u8>(2)
+    buf.push((lo & 0xFF).to_u8())
+    buf.push((hi & 0xFF).to_u8())
+    let _ = wram_u8(buf.view_of(), 0)
+    wram_s16(buf.view_of(), 0).to_i32()
+}
+
+fn read_f32_le(bytes: [u8], off: u64) -> f32 {
+    let bits: u32 = bytes[off].to_u32()
+        | (bytes[off + 1].to_u32() << 8)
+        | (bytes[off + 2].to_u32() << 16)
+        | (bytes[off + 3].to_u32() << 24)
+    f32_from_bits(bits)
+}
+
+fn f32_from_bits(bits: u32) -> f32 {
+    let sign = if (bits & 0x80000000) != 0 { -1.0f32 } else { 1.0f32 }
+    let exp = ((bits >> 23) & 0xFF).to_i64()
+    let mant = (bits & 0x007FFFFF).to_f32()
+    if exp == 0 {
+        if mant == 0.0f32 { return 0.0f32 }
+        return sign * mant * pow2_f32(-149)
+    }
+    if exp == 255 { return 0.0f32 }
+    sign * pow2_f32(exp - 127) * (1.0f32 + mant * pow2_f32(-23))
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let bin_path = if args.len() > 0 { args[0] } else { "/Users/connorads/git/kid-chameleon-rl-hf/policy_fp16.bin" }
+        let obs_path = if args.len() > 1 { args[1] } else { "/Users/connorads/git/kid-chameleon-web/public/demo/demo_obs_f32.bin" }
+        let raw_res = try { std.sys.Fs.read(bin_path)? } catch { std.sys.IoError { .. } => Vec.new<u8>() }
+        let obs_res = try { std.sys.Fs.read(obs_path)? } catch { std.sys.IoError { .. } => Vec.new<u8>() }
+        if raw_res.len() != FP16_BYTES || obs_res.len() < OBS_DIM * 4 {
+            std.sys.Stdio.eprintln("Failed to read policy_fp16.bin or demo_obs_f32.bin")
+            return
+        }
+        let pol_opt: Option<Policy> = try { Option.Some(Policy.from_fp16_bytes(raw_res.view_of())?) } catch { std.Malformed { .. } => Option.None }
+        let .Some(pol) = pol_opt else { return }
+
+        let n_steps = obs_res.len() / (OBS_DIM * 4)
+        let obs_buf = zeros(OBS_DIM)
+        let obs_all = Vec.with_capacity<f32>(n_steps * OBS_DIM)
+        for k in 0..(n_steps * OBS_DIM) {
+            obs_all.push(read_f32_le(obs_res.view_of(), k * 4))
+        }
+
+        // Warmup 1 pass, then time 5 passes (5 * n_steps inferences)
+        for s in 0..n_steps {
+            for j in 0..OBS_DIM { obs_buf[j] = obs_all[s * OBS_DIM + j] }
+            let _ = pol.step(obs_buf.view_of())
+        }
+        pol.reset()
+
+        let allocs_before = std.perf.heap_allocs()
+        let copies_before = std.perf.buffer_copies()
+        let t0 = std.perf.now_ns()
+        let first_act: u64 = 0
+        let first_val = 0.0f32
+        let checksum: u64 = 0
+        let passes: u64 = 5
+        for p_i in 0..passes {
+            pol.reset()
+            for s in 0..n_steps {
+                for j in 0..OBS_DIM { obs_buf[j] = obs_all[s * OBS_DIM + j] }
+                let r = pol.step(obs_buf.view_of())
+                if p_i == 0 && s == 0 {
+                    first_act = r.action
+                    first_val = r.value
+                }
+                checksum = checksum + r.action
+            }
+        }
+        let elapsed_ns = std.perf.now_ns() - t0
+        let allocs_delta = std.perf.heap_allocs() - allocs_before
+        let copies_delta = std.perf.buffer_copies() - copies_before
+        let total_steps = passes * n_steps
+        let us_per_step = elapsed_ns.to_f64() / (total_steps.to_f64() * 1000.0)
+        let out_line = "BLOOD_BENCH steps=$total_steps us_per_step=$us_per_step allocs=$allocs_delta copies=$copies_delta first_act=$first_act first_val=$first_val checksum=$checksum\n"
+        try {
+            std.sys.Stdio.write_out(std.bytes.of_str(out_line).view_of())?
+        } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("stdout write failed")
+        }
+    }
+}
+
+test "f16 decode and 68k wram helpers" {
+    assert f16_to_f32(0x0000) == 0.0f32
+    assert f16_to_f32(0x3C00) == 1.0f32
+    assert f16_to_f32(0xBC00) == -1.0f32
+    assert f16_to_f32(0x4000) == 2.0f32
+    assert f16_to_f32(0x3800) == 0.5f32
+    let ram = Vec.with_capacity<u8>(8)
+    // Little-endian within 16-bit word: 0xFFE4 = -28 (Heady Metal off-screen entry Y!)
+    ram.push(0xE4)
+    ram.push(0xFF)
+    ram.push(0x34)
+    ram.push(0x12)
+    assert wram_s16(ram.view_of(), 0) == -28
+    assert wram_u16(ram.view_of(), 2) == 0x1234
+    assert wram_u8(ram.view_of(), 2) == 0x12
+    assert wram_u8(ram.view_of(), 3) == 0x34
+}

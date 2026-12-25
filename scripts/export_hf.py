@@ -623,8 +623,8 @@ console.log(JSON.stringify({{
 
 def make_robustness_chart(matrix: dict, out_path: Path) -> None:
     """Plot clean dark-mode evaluation chart for HF README and web page."""
-    stages = ["blw1", "blw2_warp", "plethora", "full_anypct"]
-    stage_labels = ["BLW1", "BLW2 Warp", "Heady Metal", "Full Any%"]
+    stages = ["blw1", "blw2_warp", "stock_blw2", "plethora", "full_anypct"] if "stock_blw2" in matrix else ["blw1", "blw2_warp", "plethora", "full_anypct"]
+    stage_labels = ["BLW1", "BLW2 Warp", "Stock BLW2 (OOD)", "Heady Metal", "Full Any%"] if "stock_blw2" in matrix else ["BLW1", "BLW2 Warp", "Heady Metal", "Full Any%"]
     conds = [
         ("clean_0pct", "Clean (0%)", "#6ee7b7"),
         ("start_jitter_0_10f", "Start jitter (0-10f)", "#fbbf24"),
