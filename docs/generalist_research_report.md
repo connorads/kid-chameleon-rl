@@ -117,3 +117,46 @@ Three structural limits explain the gap between strong local traversal and full 
 1. **Procedural 68k WRAM level synthesis.** Generate 500+ diverse Kid Chameleon training layouts directly inside Mega Drive RAM to cross the Procgen generalisation threshold without leaving the real game physics.
 2. **Neural-guided test-time lookahead in Blood.** Pair `GeneralistConvGRU` as a policy prior and value network with shallow Blood-SIMD MCTS rollouts at inference time to overcome blind lethality and unseen gimmicks.
 3. **Publish honest v2 benchmark updates.** Update the web showcase, Hugging Face card, and launch video copy to replace the v1 *Skydragon Castle 2* telepad claim with the verified 51-stage v2 audit.
+
+---
+
+## v3 campaign: 68k WRAM procedural generation, Platform_RAM vision, and lookahead
+
+The v3 pipeline targeted all four v2 bottlenecks without leaking any of the 16 held-out unseen stages.
+
+### New 68k engine discoveries and engineering upgrades
+
+1. **Live 68k WRAM procedural level generator.** `src/proc_wram_gen.py` patches `Level_Layout` at `$FFFFA652` inside Genesis Plus GX savestates and passed all 7 live collision physics tests across 8 training donors (walls, carved pits, 1-tile crawl ceilings, jump-through slopes, breakable prize blocks, and damaging spikes). It generated **500** BFS-verified procedural stages in **9.28 s** across 5 archetypes (`gap_pit_gauntlet`, `crawl_tunnel`, `staircase_tower`, `breakable_hazard`, `room_column_remix`).
+2. **Moving platforms and shooter bullets uncovered in separate RAM tables.** Live probes in `src/generalist_v3_obs.py` revealed moving platforms live in `Platform_RAM` (`$FFFFEDBA`, 18 slots) and shooter-block bullets live in `ShooterObject_RAM` (`$FFFFE9FA`, 39 slots), not `GfxObject_RAM`. v3 rasterises both onto spatial channel 5, fixes missing enemies (`oid=0x00`), enemy projectiles (`slot_class==3`), and pickups `0x80..0x9C`, restores a 14-action precision control space, and implements exact horizontal mirror augmentation (`1.19e-7` involution parity).
+3. **Corpse archive poisoning and BFS fixes.** `scripts/solve_train_stages_v3.py` guards `hp > 0` before archiving (eliminating 15-50% dead-corpse archive poisoning), fixes solver BFS guards, and cracked previously unsolved *Beneath the Twisted Hills* (`0x2F`) and *Hills of the Warrior 2* (`0x09`) plus **42** procedural WRAM stage wins.
+4. **Controlled `prev_action` A/B.** Zeroing `prev_action` dropped unseen reactive BFS from **20.9%** to **12.8%** and 3-life BFS from **24.4%** to **16.7%** because platformer jump arcs rely on action continuity. Restoring `prev_action` recovered generalisation.
+5. **BFS reset cache fix.** Guarding `_init_episode_bfs` in `src/generalist_v3_env.py` cut rollout latency by **6x** (`9,329 ms` to `1,553 ms`, up to `1,133 sps` cold / `573 sps` steady across 8 workers).
+
+### v3 results across locked 51-stage benchmark
+
+| Model | Mode | Train Direct Win | Train Direct BFS | Unseen Direct Win | Unseen Direct BFS | Unseen 3-Life BFS |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gen_v3_distill_r1` | Reactive BC (40 eps) | 11.5% (3/26) | 33.5% | 0.0% (0/12) | 20.9% | 24.4% |
+| `gen_v3_dagger_r1` | Reactive BC + Rewind DAgger (85 eps) | 15.4% (4/26) | 36.4% | 0.0% (0/12) | 12.1% | 15.4% |
+| `gen_v3_ppo_r2` | Reactive PPO + PLR + SIL 3.48M (535 stages) | 3.9% (1/26) | 33.2% | 0.0% (0/12) | 17.2% (`25.4%` peak) | 23.5% |
+| `gen_v3_distill_r1` | Neural Lookahead (B=6, H=16, untrained critic) | - | - | **8.3% (1/12)** | 32.9% | - |
+| `gen_v3_ppo_r2` | Neural Lookahead (B=8, H=20, trained critic) | - | - | **8.3% (1/12)** | **34.7%** | - |
+
+### Unseen breakthrough highlights (zero unseen training)
+
+- **First verified single-life unseen clear.** Both `gen_v3_distill_r1` (853 steps, 7 kills) and `gen_v3_ppo_r2` (619 steps, 6 kills) cleared strictly unseen hard stage *The Whispering Woods 1* (`0x11`) to `100.0%` true exit flag under shallow neural-guided lookahead.
+- **Procedural crawl-tunnel transfer.** Unseen *Murder Wall Express* (`0x31`) jumped from **2.9%** in v2 to **53.0%** (`distill_r1` lookahead) and **35.6%** (`ppo_r2` lookahead).
+- **Broader unseen reach.** Under `ppo_r2` lookahead, *Secret Vault* hit **74.2%** (`11` kills), *The Nightmare Peaks 1* jumped from **2.4%** to **50.1%**, and *Lion's Den* hit **48.6%**.
+- **Online procedural mastery.** During `gen_v3_ppo_r2`, procedural WRAM win rate rose from **0.0%** to **10.0%** and SIL banked **102** distinct solved stages (`16` real + `86` procedural = `263` verified wins).
+
+### Honest gap to the "great" target
+
+Pure zero-shot reactive unseen clears remain **0/12** against our **6/12** (`50%`) target. Two verified constraints explain why.
+
+1. **Compute scale per stage.** Running `3.48M` steps across `535` stages averages only `6,500` steps (~10 episodes) per stage, compared to `25M-200M` steps in Procgen PPO benchmarks.
+2. **Shallow lookahead horizon.** Eight random-sampled branches of depth 20 cannot traverse long dead-end mazes without tree search and transposition hashing.
+
+### Concrete paths to reach 50%+ unseen clears
+
+1. **Colab GPU scale training (50M-100M steps).** Move `src/train_generalist_v3_ppo.py` to a Colab GPU or high-core Linux VM with from-scratch synthetic WRAM courses and bare-Kid (`h=0`) curriculum before helmet mixing.
+2. **AlphaZero-style Blood-SIMD MCTS planner.** Upgrade `scripts/eval_lookahead_v3.py` from flat 8-branch rollouts to PUCT tree search with state-cell transposition hashing and Blood-compiled neural inference for fast zero-shot unseen clears on M5.
