@@ -1,0 +1,468 @@
+namespace kc_v3
+
+// SIMD inference kernel for GeneralistV3ConvGRU (1,301,000 params) in Blood 0.0.23.
+// Architecture:
+//   Spatial (6, 13, 19) -> Conv(6->24,s2) -> SiLU -> Conv(24->48,s2) -> ImpRes(48)
+//     -> SiLU -> Conv(48->64,s1) -> ImpRes(64) -> SiLU -> Linear(1280->256) -> LN -> SiLU
+//   Ego (134) -> Linear(134->128) -> LN -> SiLU -> Linear(128->128) -> LN -> SiLU
+//   Fused (384) -> GRU(384->320) -> LN(320)
+//   Heads: Actor(320->128->14), Critic(320->128->LN->SiLU->1), AuxProg(320->64->SiLU->1)
+
+pub const OBS_DIM: u64 = 1616
+pub const GRID_FLAT: u64 = 1482
+pub const EGO_DIM: u64 = 134
+pub const GRU_DIM: u64 = 320
+pub const NUM_ACTIONS: u64 = 14
+pub const TOTAL_PARAMS: u64 = 1301000
+pub const SCRATCH_FLOATS: u64 = 9216
+
+// Scratch layout (total used = 8560 <= 9216)
+const S_A: u64 = 0         // 1680 (conv feature buffer A)
+const S_B: u64 = 1680      // 1680 (conv feature buffer B)
+const S_C: u64 = 3360      // 1680 (conv feature buffer C)
+const S_COL: u64 = 5040    // 576  (im2col single pixel, max 64*9)
+const S_FUSED: u64 = 5616  // 384  (0..256 spatial_proj, 256..384 ego_net)
+const S_FEAT: u64 = 6000   // 320  (post_ln GRU output)
+const S_TMP: u64 = 6320    // 320  (head hidden / ego temp)
+const S_GI: u64 = 6640     // 960  (GRU input gates)
+const S_GH: u64 = 7600     // 960  (GRU hidden gates; ends at 8560)
+
+// Exact flat float32 weight offsets matching GeneralistV3ConvGRU state_dict
+const OFF_CONV0_W: u64 = 0
+const OFF_CONV0_B: u64 = 1296
+const OFF_CONV2_W: u64 = 1320
+const OFF_CONV2_B: u64 = 11688
+const OFF_RES1_C1_W: u64 = 11736
+const OFF_RES1_C1_B: u64 = 32472
+const OFF_RES1_C2_W: u64 = 32520
+const OFF_RES1_C2_B: u64 = 53256
+const OFF_CONV5_W: u64 = 53304
+const OFF_CONV5_B: u64 = 80952
+const OFF_RES2_C1_W: u64 = 81016
+const OFF_RES2_C1_B: u64 = 117880
+const OFF_RES2_C2_W: u64 = 117944
+const OFF_RES2_C2_B: u64 = 154808
+const OFF_SP_W: u64 = 154872
+const OFF_SP_B: u64 = 482552
+const OFF_SP_NW: u64 = 482808
+const OFF_SP_NB: u64 = 483064
+const OFF_EGO0_W: u64 = 483320
+const OFF_EGO0_B: u64 = 500472
+const OFF_EGO1_NW: u64 = 500600
+const OFF_EGO1_NB: u64 = 500728
+const OFF_EGO3_W: u64 = 500856
+const OFF_EGO3_B: u64 = 517240
+const OFF_EGO4_NW: u64 = 517368
+const OFF_EGO4_NB: u64 = 517496
+const OFF_GRU_WIH: u64 = 517624
+const OFF_GRU_WHH: u64 = 886264
+const OFF_GRU_BIH: u64 = 1193464
+const OFF_GRU_BHH: u64 = 1194424
+const OFF_POST_NW: u64 = 1195384
+const OFF_POST_NB: u64 = 1195704
+const OFF_ACT0_W: u64 = 1196024
+const OFF_ACT0_B: u64 = 1236984
+const OFF_ACT2_W: u64 = 1237112
+const OFF_ACT2_B: u64 = 1238904
+const OFF_CRIT0_W: u64 = 1238918
+const OFF_CRIT0_B: u64 = 1279878
+const OFF_CRIT1_NW: u64 = 1280006
+const OFF_CRIT1_NB: u64 = 1280134
+const OFF_CRIT3_W: u64 = 1280262
+const OFF_CRIT3_B: u64 = 1280390
+const OFF_AUX0_W: u64 = 1280391
+const OFF_AUX0_B: u64 = 1300871
+const OFF_AUX2_W: u64 = 1300935
+const OFF_AUX2_B: u64 = 1300999
+
+fn silu(v: f32) -> f32 {
+    v / (1.0f32 + (-v).exp())
+}
+
+fn sigmoid(v: f32) -> f32 {
+    1.0f32 / (1.0f32 + (-v).exp())
+}
+
+fn silu_scratch_inplace(mut sc: [f32], off: u64, n: u64) {
+    for i in 0..n {
+        sc[off + i] = silu(sc[off + i])
+    }
+}
+
+fn silu_scratch_copy(mut sc: [f32], src_off: u64, dst_off: u64, n: u64) {
+    for i in 0..n {
+        sc[dst_off + i] = silu(sc[src_off + i])
+    }
+}
+
+fn layer_norm_scratch_inplace(mut sc: [f32], off: u64, w: [f32], w_off: u64, b_off: u64, n: u64) {
+    let sum = 0.0f32
+    for i in 0..n {
+        sum = sum + sc[off + i]
+    }
+    let mean = sum / n.to_f32()
+    let var = 0.0f32
+    for i in 0..n {
+        let d = sc[off + i] - mean
+        var = var + d * d
+    }
+    let inv = 1.0f32 / (var / n.to_f32() + 1.0e-5f32).sqrt()
+    for i in 0..n {
+        sc[off + i] = (sc[off + i] - mean) * inv * w[w_off + i] + w[b_off + i]
+    }
+}
+
+fn layer_norm_slice_to_scratch(x: [f32], x_off: u64, w: [f32], w_off: u64, b_off: u64, n: u64, mut sc: [f32], out_off: u64) {
+    let sum = 0.0f32
+    for i in 0..n {
+        sum = sum + x[x_off + i]
+    }
+    let mean = sum / n.to_f32()
+    let var = 0.0f32
+    for i in 0..n {
+        let d = x[x_off + i] - mean
+        var = var + d * d
+    }
+    let inv = 1.0f32 / (var / n.to_f32() + 1.0e-5f32).sqrt()
+    for i in 0..n {
+        sc[out_off + i] = (x[x_off + i] - mean) * inv * w[w_off + i] + w[b_off + i]
+    }
+}
+
+fn linear_slice(x: [f32], x_off: u64, in_dim: u64, out_dim: u64, w: [f32], w_off: u64, b_off: u64, mut out: [f32], out_off: u64) {
+    let vec8_end = (in_dim / 8) * 8
+    let vec4_end = (in_dim / 4) * 4
+    for o in 0..out_dim {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w_off + o * in_dim
+        let i: u64 = 0
+        while i < vec8_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, x_off + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(x, x_off + i + 4)
+            i = i + 8
+        }
+        while i < vec4_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(x, x_off + i)
+            i = i + 4
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        let acc = w[b_off + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+        while i < in_dim {
+            acc = acc + w[row + i] * x[x_off + i]
+            i = i + 1
+        }
+        out[out_off + o] = acc
+    }
+}
+
+fn linear_scratch(mut sc: [f32], x_off: u64, in_dim: u64, out_dim: u64, w: [f32], w_off: u64, b_off: u64, out_off: u64) {
+    let vec8_end = (in_dim / 8) * 8
+    let vec4_end = (in_dim / 4) * 4
+    for o in 0..out_dim {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = w_off + o * in_dim
+        let i: u64 = 0
+        while i < vec8_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, x_off + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, x_off + i + 4)
+            i = i + 8
+        }
+        while i < vec4_end {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, x_off + i)
+            i = i + 4
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        let acc = w[b_off + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+        while i < in_dim {
+            acc = acc + w[row + i] * sc[x_off + i]
+            i = i + 1
+        }
+        sc[out_off + o] = acc
+    }
+}
+
+// 3x3 Conv2d from external input slice (obs) into scratch buffer (pad=1, stride=s)
+fn conv3x3_from_slice(
+    inp: [f32],
+    c_in: u64,
+    h_in: u64,
+    w_in: u64,
+    c_out: u64,
+    stride: u64,
+    w: [f32],
+    w_off: u64,
+    b_off: u64,
+    mut sc: [f32],
+    out_off: u64,
+) {
+    let h_out = (h_in + 2 - 3) / stride + 1
+    let w_out = (w_in + 2 - 3) / stride + 1
+    let k_dim = c_in * 9
+    let vec8_end = (k_dim / 8) * 8
+    let vec4_end = (k_dim / 4) * 4
+    let in_hw = h_in * w_in
+    let out_hw = h_out * w_out
+    let h_in_i = h_in.to_i64()
+    let w_in_i = w_in.to_i64()
+
+    for oy in 0..h_out {
+        let base_iy = (oy * stride).to_i64() - 1
+        for ox in 0..w_out {
+            let base_ix = (ox * stride).to_i64() - 1
+            // Build im2col vector for this output pixel
+            let idx: u64 = 0
+            for ic in 0..c_in {
+                let c_base = ic * in_hw
+                for ky in 0u64..3u64 {
+                    let iy = base_iy + ky.to_i64()
+                    let y_ok = iy >= 0 && iy < h_in_i
+                    let row_base = if y_ok { c_base + iy.to_u64() * w_in } else { 0 }
+                    for kx in 0u64..3u64 {
+                        let ix = base_ix + kx.to_i64()
+                        if y_ok && ix >= 0 && ix < w_in_i {
+                            sc[S_COL + idx] = inp[row_base + ix.to_u64()]
+                        } else {
+                            sc[S_COL + idx] = 0.0f32
+                        }
+                        idx = idx + 1
+                    }
+                }
+            }
+            let out_pix = oy * w_out + ox
+            for oc in 0..c_out {
+                let v0 = std.simd.f32x4.splat(0.0f32)
+                let v1 = std.simd.f32x4.splat(0.0f32)
+                let row = w_off + oc * k_dim
+                let i: u64 = 0
+                while i < vec8_end {
+                    v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, S_COL + i)
+                    v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, S_COL + i + 4)
+                    i = i + 8
+                }
+                while i < vec4_end {
+                    v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, S_COL + i)
+                    i = i + 4
+                }
+                let lanes = std.simd.f32x4.to_array(v0 + v1)
+                let acc = w[b_off + oc] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+                while i < k_dim {
+                    acc = acc + w[row + i] * sc[S_COL + i]
+                    i = i + 1
+                }
+                sc[out_off + oc * out_hw + out_pix] = acc
+            }
+        }
+    }
+}
+
+// 3x3 Conv2d between scratch buffers (pad=1, stride=s), with optional residual add from skip_off
+fn conv3x3_scratch(
+    mut sc: [f32],
+    in_off: u64,
+    c_in: u64,
+    h_in: u64,
+    w_in: u64,
+    c_out: u64,
+    stride: u64,
+    w: [f32],
+    w_off: u64,
+    b_off: u64,
+    out_off: u64,
+    add_skip: bool,
+    skip_off: u64,
+) {
+    let h_out = (h_in + 2 - 3) / stride + 1
+    let w_out = (w_in + 2 - 3) / stride + 1
+    let k_dim = c_in * 9
+    let vec8_end = (k_dim / 8) * 8
+    let in_hw = h_in * w_in
+    let out_hw = h_out * w_out
+    let h_in_i = h_in.to_i64()
+    let w_in_i = w_in.to_i64()
+
+    for oy in 0..h_out {
+        let base_iy = (oy * stride).to_i64() - 1
+        for ox in 0..w_out {
+            let base_ix = (ox * stride).to_i64() - 1
+            let idx: u64 = 0
+            for ic in 0..c_in {
+                let c_base = in_off + ic * in_hw
+                for ky in 0u64..3u64 {
+                    let iy = base_iy + ky.to_i64()
+                    let y_ok = iy >= 0 && iy < h_in_i
+                    let row_base = if y_ok { c_base + iy.to_u64() * w_in } else { 0 }
+                    for kx in 0u64..3u64 {
+                        let ix = base_ix + kx.to_i64()
+                        if y_ok && ix >= 0 && ix < w_in_i {
+                            sc[S_COL + idx] = sc[row_base + ix.to_u64()]
+                        } else {
+                            sc[S_COL + idx] = 0.0f32
+                        }
+                        idx = idx + 1
+                    }
+                }
+            }
+            let out_pix = oy * w_out + ox
+            for oc in 0..c_out {
+                let v0 = std.simd.f32x4.splat(0.0f32)
+                let v1 = std.simd.f32x4.splat(0.0f32)
+                let row = w_off + oc * k_dim
+                let i: u64 = 0
+                while i < vec8_end {
+                    v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, S_COL + i)
+                    v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, S_COL + i + 4)
+                    i = i + 8
+                }
+                let lanes = std.simd.f32x4.to_array(v0 + v1)
+                let acc = w[b_off + oc] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+                while i < k_dim {
+                    acc = acc + w[row + i] * sc[S_COL + i]
+                    i = i + 1
+                }
+                let dst = out_off + oc * out_hw + out_pix
+                if add_skip {
+                    sc[dst] = sc[skip_off + oc * out_hw + out_pix] + acc
+                } else {
+                    sc[dst] = acc
+                }
+            }
+        }
+    }
+}
+
+fn gru_step_v3(
+    mut sc: [f32],
+    x_off: u64,
+    mut hx: [f32],
+    w: [f32],
+) {
+    let in_dim: u64 = 384
+    let h_dim: u64 = 320
+    let gates: u64 = 960
+    for o in 0..gates {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = OFF_GRU_WIH + o * in_dim
+        let i: u64 = 0
+        while i < in_dim {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(sc, x_off + i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(sc, x_off + i + 4)
+            i = i + 8
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        sc[S_GI + o] = w[OFF_GRU_BIH + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+    }
+    for o in 0..gates {
+        let v0 = std.simd.f32x4.splat(0.0f32)
+        let v1 = std.simd.f32x4.splat(0.0f32)
+        let row = OFF_GRU_WHH + o * h_dim
+        let i: u64 = 0
+        while i < h_dim {
+            v0 = v0 + std.simd.f32x4.load_slice(w, row + i) * std.simd.f32x4.load_slice(hx, i)
+            v1 = v1 + std.simd.f32x4.load_slice(w, row + i + 4) * std.simd.f32x4.load_slice(hx, i + 4)
+            i = i + 8
+        }
+        let lanes = std.simd.f32x4.to_array(v0 + v1)
+        sc[S_GH + o] = w[OFF_GRU_BHH + o] + lanes[0] + lanes[1] + lanes[2] + lanes[3]
+    }
+    for i in 0..h_dim {
+        let r = sigmoid(sc[S_GI + i] + sc[S_GH + i])
+        let z = sigmoid(sc[S_GI + h_dim + i] + sc[S_GH + h_dim + i])
+        let n = (sc[S_GI + 2 * h_dim + i] + r * sc[S_GH + 2 * h_dim + i]).tanh()
+        hx[i] = (1.0f32 - z) * n + z * hx[i]
+    }
+}
+
+pub fn forward_v3_f32_slices(
+    obs: [f32],
+    w: [f32],
+    mut hx: [f32],
+    mut sc: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+    mut out_aux: [f32],
+) -> i32 {
+    if obs.len() < OBS_DIM || w.len() < TOTAL_PARAMS || hx.len() < GRU_DIM || sc.len() < SCRATCH_FLOATS || out_logits.len() < NUM_ACTIONS || out_val.len() < 1 || out_aux.len() < 1 {
+        return -1
+    }
+
+    // 1. Spatial ConvNet: (6,13,19) -> (24,7,10) -> (48,4,5) -> ImpRes(48) -> (64,4,5) -> ImpRes(64)
+    conv3x3_from_slice(obs, 6, 13, 19, 24, 2, w, OFF_CONV0_W, OFF_CONV0_B, mut sc, S_A)
+    silu_scratch_inplace(mut sc, S_A, 1680)
+
+    conv3x3_scratch(mut sc, S_A, 24, 7, 10, 48, 2, w, OFF_CONV2_W, OFF_CONV2_B, S_B, false, 0)
+    // ImpResBlock(48): skip in S_B, SiLU(S_B) -> S_A, conv1(S_A)->S_C, SiLU(S_C), conv2(S_C)+S_B -> S_B
+    silu_scratch_copy(mut sc, S_B, S_A, 960)
+    conv3x3_scratch(mut sc, S_A, 48, 4, 5, 48, 1, w, OFF_RES1_C1_W, OFF_RES1_C1_B, S_C, false, 0)
+    silu_scratch_inplace(mut sc, S_C, 960)
+    conv3x3_scratch(mut sc, S_C, 48, 4, 5, 48, 1, w, OFF_RES1_C2_W, OFF_RES1_C2_B, S_B, true, S_B)
+    silu_scratch_inplace(mut sc, S_B, 960)
+
+    // Conv(48->64, s1): S_B -> S_A
+    conv3x3_scratch(mut sc, S_B, 48, 4, 5, 64, 1, w, OFF_CONV5_W, OFF_CONV5_B, S_A, false, 0)
+    // ImpResBlock(64): skip in S_A, SiLU(S_A) -> S_B, conv1(S_B)->S_C, SiLU(S_C), conv2(S_C)+S_A -> S_A
+    silu_scratch_copy(mut sc, S_A, S_B, 1280)
+    conv3x3_scratch(mut sc, S_B, 64, 4, 5, 64, 1, w, OFF_RES2_C1_W, OFF_RES2_C1_B, S_C, false, 0)
+    silu_scratch_inplace(mut sc, S_C, 1280)
+    conv3x3_scratch(mut sc, S_C, 64, 4, 5, 64, 1, w, OFF_RES2_C2_W, OFF_RES2_C2_B, S_A, true, S_A)
+    silu_scratch_inplace(mut sc, S_A, 1280)
+
+    // Spatial projection: Linear(1280->256) -> LN -> SiLU into S_FUSED[0..256]
+    linear_scratch(mut sc, S_A, 1280, 256, w, OFF_SP_W, OFF_SP_B, S_FUSED)
+    layer_norm_scratch_inplace(mut sc, S_FUSED, w, OFF_SP_NW, OFF_SP_NB, 256)
+    silu_scratch_inplace(mut sc, S_FUSED, 256)
+
+    // 2. Ego branch: Linear(134->128) -> LN -> SiLU -> Linear(128->128) -> LN -> SiLU into S_FUSED[256..384]
+    linear_slice(obs, GRID_FLAT, EGO_DIM, 128, w, OFF_EGO0_W, OFF_EGO0_B, mut sc, S_TMP)
+    layer_norm_scratch_inplace(mut sc, S_TMP, w, OFF_EGO1_NW, OFF_EGO1_NB, 128)
+    silu_scratch_inplace(mut sc, S_TMP, 128)
+    linear_scratch(mut sc, S_TMP, 128, 128, w, OFF_EGO3_W, OFF_EGO3_B, S_FUSED + 256)
+    layer_norm_scratch_inplace(mut sc, S_FUSED + 256, w, OFF_EGO4_NW, OFF_EGO4_NB, 128)
+    silu_scratch_inplace(mut sc, S_FUSED + 256, 128)
+
+    // 3. GRU(384->320) + post_ln(320) -> S_FEAT
+    gru_step_v3(mut sc, S_FUSED, mut hx, w)
+    layer_norm_slice_to_scratch(hx, 0, w, OFF_POST_NW, OFF_POST_NB, GRU_DIM, mut sc, S_FEAT)
+
+    // 4. Actor head: 320 -> 128 (SiLU) -> 14
+    linear_scratch(mut sc, S_FEAT, GRU_DIM, 128, w, OFF_ACT0_W, OFF_ACT0_B, S_TMP)
+    silu_scratch_inplace(mut sc, S_TMP, 128)
+    linear_slice(sc, S_TMP, 128, NUM_ACTIONS, w, OFF_ACT2_W, OFF_ACT2_B, mut out_logits, 0)
+
+    let best_a: i32 = 0
+    let best_l = out_logits[0]
+    for a in 1u64..NUM_ACTIONS {
+        if out_logits[a] > best_l {
+            best_l = out_logits[a]
+            best_a = a.to_i32()
+        }
+    }
+
+    // 5. Critic head: 320 -> 128 (LN + SiLU) -> 1
+    linear_scratch(mut sc, S_FEAT, GRU_DIM, 128, w, OFF_CRIT0_W, OFF_CRIT0_B, S_TMP)
+    layer_norm_scratch_inplace(mut sc, S_TMP, w, OFF_CRIT1_NW, OFF_CRIT1_NB, 128)
+    silu_scratch_inplace(mut sc, S_TMP, 128)
+    linear_slice(sc, S_TMP, 128, 1, w, OFF_CRIT3_W, OFF_CRIT3_B, mut out_val, 0)
+
+    // 6. Aux progress head: 320 -> 64 (SiLU) -> 1
+    linear_scratch(mut sc, S_FEAT, GRU_DIM, 64, w, OFF_AUX0_W, OFF_AUX0_B, S_TMP)
+    silu_scratch_inplace(mut sc, S_TMP, 64)
+    linear_slice(sc, S_TMP, 64, 1, w, OFF_AUX2_W, OFF_AUX2_B, mut out_aux, 0)
+
+    best_a
+}
+
+@export("kc_v3_forward_f32")
+pub fn kc_v3_forward_f32(
+    obs: [f32],
+    weights: [f32],
+    mut hx: [f32],
+    mut scratch: [f32],
+    mut out_logits: [f32],
+    mut out_val: [f32],
+    mut out_aux: [f32],
+) -> i32 {
+    forward_v3_f32_slices(obs, weights, mut hx, mut scratch, mut out_logits, mut out_val, mut out_aux)
+}

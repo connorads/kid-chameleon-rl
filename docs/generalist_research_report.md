@@ -160,3 +160,46 @@ Pure zero-shot reactive unseen clears remain **0/12** against our **6/12** (`50%
 
 1. **Colab GPU scale training (50M-100M steps).** Move `src/train_generalist_v3_ppo.py` to a Colab GPU or high-core Linux VM with from-scratch synthetic WRAM courses and bare-Kid (`h=0`) curriculum before helmet mixing.
 2. **AlphaZero-style Blood-SIMD MCTS planner.** Upgrade `scripts/eval_lookahead_v3.py` from flat 8-branch rollouts to PUCT tree search with state-cell transposition hashing and Blood-compiled neural inference for fast zero-shot unseen clears on M5.
+
+---
+
+## v4 campaign: Blood-SIMD PUCT MCTS, research autopsy, from-scratch WRAM courses, and decoupled PPG
+
+v4 executed three parallel tracks with zero unseen leakage into training, search teachers, or Colab bundles.
+
+### Track 1. Blood-SIMD PUCT MCTS (`#1`)
+
+- **Native ARM64 Blood 0.0.23 SIMD kernel.** `blood/src/kc_v3.blood` and `src/blood_v3_kernel.py` compile `GeneralistV3ConvGRU` to `blood/build/libkc_v3.dylib` with **2.03e-6** max logit error against PyTorch. Profiling revealed 74.5% of search time sits in Genesis emulation and uncovered a 21% BFS-cache thrash (`16`-slot LRU -> `512`-slot LRU, **2x** edge throughput).
+- **Doubled zero-shot single-life unseen wins.** On all 12 strictly held-out `unseen_direct` stages with `checkpoints/gen_v3_ppo_r2/best.pt`:
+  - `receding_puct` (strictly online, zero backtracking, `docs/mcts_v3_receding_unseen.json`): **2/12 (16.7%)** wins (*Twilight Ridge* `0x44` in `10.50 s`, *The Whispering Woods 1* `0x11` in `20.99 s`), **42.9%** mean BFS in **54.82 s** total (`3.3x` faster than v3 flat lookahead).
+  - `neural_tree` v4 (bare-Kid BFS + stall-escape probes + 30% novelty + hot raw savestate ring, `docs/mcts_v4_tree_unseen.json`): **2/12 (16.7%)** 100% replay-verified single-life wins and **46.24%** mean unseen BFS (*Woods of Despair 1* **81.6%**, *Secret Vault* **68.0%**, *Cloud Keep* **66.0%**, *Lion's Den* **55.4%**).
+
+### Track 2. Research autopsy and v4 decoupled architecture (`#3`)
+
+- **Root-cause autopsy.** `docs/v4_research_brainstorm.md` diagnosed six verified v3 PPO defects, led by dense BFS reward hacking (`+0.47/tile` vs `-6.0` death made dying on *Hills of the Warrior 2* pay `+120.7`, pushing train death rate to `80.8%`), 8x-too-small batch size (`2,048` vs `16,384`), 50% helmet interference, shared Actor/Critic trunk, and zero-GRU mid-episode SIL chunks.
+- **v4 implementation.** Built `src/generalist_v4_model.py` (`GeneralistV4Decoupled`, `3.15M` params, independent Actor/Critic trunks, DeepSets object encoder, SimBa LayerNorm ego MLP, 51-bin HL-Gauss symlog critic, `9.31e-9` GRU parity), `src/generalist_v4_env.py` (calibrated normalised PBRS `+4.0` max vs `+12/+2` win, `-1.5` immediate death, `-3.0` anti-cowardice stall, fixed bare-Kid BFS), `scripts/distill_generalist_v4.py` (16-step GRU burn-in), and `src/train_generalist_v4_ppo.py` (CUDA `bf16` AMP / MPS decoupled PPG + DrAC + fixed burn-in SIL).
+
+### Track 3. From-scratch synthetic WRAM courses, bare-Kid ExIt, and Colab GPU readiness (`#2`)
+
+- **1,000 from-scratch WRAM courses.** `src/synth_wram_courses.py` synthesised **1,000** verified bare-Kid courses in **14.67 s** across an 8-segment grammar (`flat_gap_run`, `stepped_ascent`, `crawl_gauntlet`, `spike_precision`, `breakable_fortress`, `drop_shaft`, `sky_islands`, `switchback_climb`) with `94.4%` pass rate and `0.026 s` pool load.
+- **100 bare-Kid ExIt wins.** `scripts/harvest_mcts_exit_v4.py` harvested **100** replay-verified bare-Kid (`h=0`) episodes (`5` real train + `95` synthetic courses, `24,578` steps) into `archives/exit_v4_h0/dataset.npz`.
+- **Colab GPU launcher verified, session-capped.** `scripts/colab_train_v4.py --mode v4_ppo` built and verified a `21.82 MiB` zero-leakage bundle (`35` train states, `1,000` synthetic courses, zero unseen files). Live provisioning (`L4`, `A100`, `T4`) was refused because 3 unrelated Colab assignments already occupy the account session limit (`4,757` compute units available).
+- **Local M5 v4 PPG/PPO run (`gen_v4_ppo_r2`, `4.00M` steps across `1,035` bare-Kid stages).**
+  - `gen_v4_distill_r1` (step 800 `best.pt`): `TR_DIR=11.5%` (`24.6%` BFS), `UN_DIR=0/12` (`16.0%` BFS).
+  - `gen_v4_ppo_r2` (`976/976` updates, `4.00M` steps): SIL banked **214** distinct solved stages (`5` real + `209` synthetic, `2.1x` v3), `proc_win` rose **0.0% -> 9.3%**, `TR_DIR` death rate dropped from **80.8%** (v3) to **46.2%** (confirming PBRS eliminated suicidal dives), peak `TR_DIR=3.9%` (`22.0%` BFS at `u=720`), peak `UN_DIR=0/12` (`18.3%` BFS at `u=880`).
+
+### Progression summary (v1 -> v4)
+
+| Generation | Best Model & Mode | Train Direct Win | Unseen Direct Win | Unseen Direct BFS | SIL Stages Banked |
+| --- | --- | --- | --- | --- | --- |
+| v1 | `natural_ppo_p2` Reactive (honest audit) | 6.2% (1/16) | 0.0% (0/6) | 18.4% (25 ROM) | - |
+| v2 | `gen_conv_distill_r2` / `dagger_r1` Reactive | **23.1% (6/26)** | 0.0% (0/12) | 22.7% (`27.4%` 3-life) | 15 |
+| v3 | `gen_v3_ppo_r2` Reactive (535 stages, 3.48M) | 3.9% (1/26) | 0.0% (0/12) | 25.4% peak | 102 |
+| v3 | `gen_v3_ppo_r2` Flat Lookahead (B=8, H=20) | - | 8.3% (1/12) | 34.7% | - |
+| v4 | `gen_v4_ppo_r2` Decoupled PPG (1,035 stages, 4.0M) | 3.9% (1/26) | 0.0% (0/12) | 18.3% peak | **214** |
+| v4 | `receding_puct` Online MCTS (zero backtrack, 54.8s) | - | **16.7% (2/12)** | 42.9% | - |
+| v4 | `neural_tree` Replay-Verified MCTS (75s/stage) | - | **16.7% (2/12)** | **46.2%** | - |
+
+### Why reactive unseen clears need Colab GPU scale next
+
+At `4.00M` steps across `1,035` stages (`< 4,000` steps or ~6 episodes per stage), policy entropy stayed elevated (`ent = 2.025` vs `log(14) = 2.64`), preventing crisp greedy clears. Once one Colab session slot is free, running `scripts/colab_train_v4.py --mode v4_ppo` for **30M-50M steps** with a staged synthetic curriculum (`100 -> 300 -> 1,000` courses) and lower entropy (`0.002 -> 0.0005`) is ready to launch immediately.
