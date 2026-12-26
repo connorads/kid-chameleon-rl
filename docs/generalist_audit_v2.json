@@ -1,0 +1,1028 @@
+{
+  "timestamp": "2026-12-26 06:45:08",
+  "models": {
+    "gen_conv_distill_r2": {
+      "ckpt": "checkpoints/gen_conv_distill_r2/best.pt",
+      "composite": 6.44,
+      "train_direct": {
+        "n": 26,
+        "win": 0.2308,
+        "bfs": 0.4565,
+        "died": 0.5,
+        "timeout": 0.2692,
+        "warp_trap": 0.0,
+        "kills": 2.58,
+        "pickups": 0.23,
+        "entropy": 1.332
+      },
+      "train_clean": {
+        "n": 35,
+        "win": 0.1714,
+        "bfs": 0.358,
+        "died": 0.5429,
+        "timeout": 0.2857,
+        "warp_trap": 0.0,
+        "kills": 2.31,
+        "pickups": 0.17,
+        "entropy": 1.32
+      },
+      "unseen_direct": {
+        "n": 12,
+        "win": 0.0,
+        "bfs": 0.2067,
+        "died": 0.5,
+        "timeout": 0.5,
+        "warp_trap": 0.0,
+        "kills": 1.5,
+        "pickups": 0.25,
+        "entropy": 1.089
+      },
+      "unseen_clean": {
+        "n": 16,
+        "win": 0.0,
+        "bfs": 0.1579,
+        "died": 0.5,
+        "timeout": 0.5,
+        "warp_trap": 0.0,
+        "kills": 1.31,
+        "pickups": 0.19,
+        "entropy": 1.029
+      },
+      "unseen_helmet": {
+        "n": 16,
+        "win": 0.0,
+        "bfs": 0.1864,
+        "died": 0.4375,
+        "timeout": 0.5625,
+        "warp_trap": 0.0,
+        "kills": 1.62,
+        "pickups": 0.25,
+        "entropy": 1.067
+      },
+      "unseen_sticky5": {
+        "n": 16,
+        "win": 0.0,
+        "bfs": 0.1672,
+        "died": 0.6875,
+        "timeout": 0.3125,
+        "warp_trap": 0.0,
+        "kills": 1.12,
+        "pickups": 0.25,
+        "entropy": 1.002
+      },
+      "by_tier_unseen": {
+        "easy": {
+          "n": 5,
+          "win": 0.0,
+          "bfs": 0.2604,
+          "died": 0.6,
+          "timeout": 0.4,
+          "warp_trap": 0.0,
+          "kills": 3.0,
+          "pickups": 0.2,
+          "entropy": 1.177
+        },
+        "medium": {
+          "n": 2,
+          "win": 0.0,
+          "bfs": 0.1338,
+          "died": 0.5,
+          "timeout": 0.5,
+          "warp_trap": 0.0,
+          "kills": 0.0,
+          "pickups": 0.0,
+          "entropy": 1.329
+        },
+        "hard": {
+          "n": 5,
+          "win": 0.0,
+          "bfs": 0.1821,
+          "died": 0.4,
+          "timeout": 0.6,
+          "warp_trap": 0.0,
+          "kills": 0.6,
+          "pickups": 0.4,
+          "entropy": 0.904
+        },
+        "gated": {
+          "n": 4,
+          "win": 0.0,
+          "bfs": 0.0115,
+          "died": 0.5,
+          "timeout": 0.5,
+          "warp_trap": 0.0,
+          "kills": 0.75,
+          "pickups": 0.0,
+          "entropy": 0.848
+        }
+      },
+      "unseen_3life": {
+        "wins": 0,
+        "total": 12,
+        "win_rate": 0.0,
+        "mean_bfs": 0.2563,
+        "rows": [
+          {
+            "hex_id": "0x43",
+            "name": "Secret Vault",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.7211,
+            "kills": 10
+          },
+          {
+            "hex_id": "0x3D",
+            "name": "Twin Valleys",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.3375,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x16",
+            "name": "Boomerang Boss Approaches",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.162,
+            "kills": 1
+          },
+          {
+            "hex_id": "0x3B",
+            "name": "Cloud Keep",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.2135,
+            "kills": 1
+          },
+          {
+            "hex_id": "0x44",
+            "name": "Twilight Ridge",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.1928,
+            "kills": 4
+          },
+          {
+            "hex_id": "0x23",
+            "name": "Lion's Den",
+            "tier": "medium",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.2386,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x31",
+            "name": "Murder Wall Express",
+            "tier": "medium",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.0291,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x1F",
+            "name": "Woods of Despair 1",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.0943,
+            "kills": 2
+          },
+          {
+            "hex_id": "0x11",
+            "name": "The Whispering Woods 1",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.881,
+            "kills": 7
+          },
+          {
+            "hex_id": "0x28",
+            "name": "The Nightmare Peaks 1",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.0245,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x32",
+            "name": "The Final Marathon",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.0039,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x27",
+            "name": "The Nightmare Peaks 2",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.1775,
+            "kills": 0
+          }
+        ]
+      },
+      "sequential_campaign": {
+        "stages_cleared_count": 1,
+        "stages_cleared_hex": [
+          "0x00"
+        ],
+        "visited_hex": [
+          "0x00",
+          "0x01"
+        ],
+        "total_steps": 2209
+      },
+      "helmets_0_to_9": [
+        {
+          "helmet_id": 0,
+          "helmet_name": "The Kid",
+          "wins": 0,
+          "mean_bfs": 0.4897,
+          "mean_kills": 5.0,
+          "special_frac": 0.054
+        },
+        {
+          "helmet_id": 1,
+          "helmet_name": "Skycutter",
+          "wins": 1,
+          "mean_bfs": 0.7859,
+          "mean_kills": 9.33,
+          "special_frac": 0.054
+        },
+        {
+          "helmet_id": 2,
+          "helmet_name": "Cyclone",
+          "wins": 0,
+          "mean_bfs": 0.3861,
+          "mean_kills": 7.33,
+          "special_frac": 0.013
+        },
+        {
+          "helmet_id": 3,
+          "helmet_name": "Red Stealth",
+          "wins": 0,
+          "mean_bfs": 0.5082,
+          "mean_kills": 9.0,
+          "special_frac": 0.02
+        },
+        {
+          "helmet_id": 4,
+          "helmet_name": "Eyeclops",
+          "wins": 0,
+          "mean_bfs": 0.4925,
+          "mean_kills": 7.67,
+          "special_frac": 0.017
+        },
+        {
+          "helmet_id": 5,
+          "helmet_name": "Juggernaut",
+          "wins": 0,
+          "mean_bfs": 0.3685,
+          "mean_kills": 5.0,
+          "special_frac": 0.014
+        },
+        {
+          "helmet_id": 6,
+          "helmet_name": "Iron Knight",
+          "wins": 0,
+          "mean_bfs": 0.5059,
+          "mean_kills": 8.33,
+          "special_frac": 0.05
+        },
+        {
+          "helmet_id": 7,
+          "helmet_name": "Berzerker",
+          "wins": 0,
+          "mean_bfs": 0.426,
+          "mean_kills": 6.33,
+          "special_frac": 0.017
+        },
+        {
+          "helmet_id": 8,
+          "helmet_name": "Maniaxe",
+          "wins": 0,
+          "mean_bfs": 0.4405,
+          "mean_kills": 6.67,
+          "special_frac": 0.019
+        },
+        {
+          "helmet_id": 9,
+          "helmet_name": "Micromax",
+          "wins": 0,
+          "mean_bfs": 0.4802,
+          "mean_kills": 6.33,
+          "special_frac": 0.027
+        }
+      ],
+      "train_wins": [
+        {
+          "hex": "0x36",
+          "name": "Hidden Caverns",
+          "tier": "easy",
+          "steps": 288,
+          "kills": 2
+        },
+        {
+          "hex": "0x0B",
+          "name": "Sinister Sewers",
+          "tier": "easy",
+          "steps": 234,
+          "kills": 8
+        },
+        {
+          "hex": "0x29",
+          "name": "Boomerang Bridge",
+          "tier": "easy",
+          "steps": 248,
+          "kills": 2
+        },
+        {
+          "hex": "0x00",
+          "name": "Blue Lake Woods 1",
+          "tier": "easy",
+          "steps": 426,
+          "kills": 0
+        },
+        {
+          "hex": "0x0A",
+          "name": "Wind City",
+          "tier": "medium",
+          "steps": 555,
+          "kills": 1
+        },
+        {
+          "hex": "0x21",
+          "name": "Bloody Swamp",
+          "tier": "hard",
+          "steps": 489,
+          "kills": 10
+        }
+      ],
+      "unseen_clean_rows": [
+        {
+          "hex": "0x43",
+          "name": "Secret Vault",
+          "tier": "easy",
+          "outcome": "DIED",
+          "bfs": 0.7211,
+          "kills": 10,
+          "steps": 136
+        },
+        {
+          "hex": "0x3D",
+          "name": "Twin Valleys",
+          "tier": "easy",
+          "outcome": "TIMEOUT",
+          "bfs": 0.1813,
+          "kills": 0,
+          "steps": 598
+        },
+        {
+          "hex": "0x16",
+          "name": "Boomerang Boss Approaches",
+          "tier": "easy",
+          "outcome": "TIMEOUT",
+          "bfs": 0.162,
+          "kills": 1,
+          "steps": 346
+        },
+        {
+          "hex": "0x3B",
+          "name": "Cloud Keep",
+          "tier": "easy",
+          "outcome": "DIED",
+          "bfs": 0.125,
+          "kills": 1,
+          "steps": 261
+        },
+        {
+          "hex": "0x44",
+          "name": "Twilight Ridge",
+          "tier": "easy",
+          "outcome": "DIED",
+          "bfs": 0.1124,
+          "kills": 3,
+          "steps": 66
+        },
+        {
+          "hex": "0x23",
+          "name": "Lion's Den",
+          "tier": "medium",
+          "outcome": "DIED",
+          "bfs": 0.2386,
+          "kills": 0,
+          "steps": 160
+        },
+        {
+          "hex": "0x31",
+          "name": "Murder Wall Express",
+          "tier": "medium",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0291,
+          "kills": 0,
+          "steps": 329
+        },
+        {
+          "hex": "0x1F",
+          "name": "Woods of Despair 1",
+          "tier": "hard",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0779,
+          "kills": 1,
+          "steps": 900
+        },
+        {
+          "hex": "0x11",
+          "name": "The Whispering Woods 1",
+          "tier": "hard",
+          "outcome": "TIMEOUT",
+          "bfs": 0.6354,
+          "kills": 2,
+          "steps": 644
+        },
+        {
+          "hex": "0x28",
+          "name": "The Nightmare Peaks 1",
+          "tier": "hard",
+          "outcome": "DIED",
+          "bfs": 0.0245,
+          "kills": 0,
+          "steps": 21
+        },
+        {
+          "hex": "0x32",
+          "name": "The Final Marathon",
+          "tier": "hard",
+          "outcome": "DIED",
+          "bfs": 0.0018,
+          "kills": 0,
+          "steps": 91
+        },
+        {
+          "hex": "0x27",
+          "name": "The Nightmare Peaks 2",
+          "tier": "hard",
+          "outcome": "TIMEOUT",
+          "bfs": 0.1709,
+          "kills": 0,
+          "steps": 304
+        },
+        {
+          "hex": "0x0C",
+          "name": "The Crystal Crags 1",
+          "tier": "gated",
+          "outcome": "DIED",
+          "bfs": 0.0228,
+          "kills": 0,
+          "steps": 709
+        },
+        {
+          "hex": "0x13",
+          "name": "Devil's March 1",
+          "tier": "gated",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0,
+          "kills": 0,
+          "steps": 260
+        },
+        {
+          "hex": "0x15",
+          "name": "Knight's Peak",
+          "tier": "gated",
+          "outcome": "DIED",
+          "bfs": 0.0222,
+          "kills": 3,
+          "steps": 296
+        },
+        {
+          "hex": "0x02",
+          "name": "Highwater Pass 1",
+          "tier": "gated",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0011,
+          "kills": 0,
+          "steps": 900
+        }
+      ]
+    },
+    "gen_conv_dagger_r1": {
+      "ckpt": "checkpoints/gen_conv_dagger_r1/best.pt",
+      "composite": 6.47,
+      "train_direct": {
+        "n": 26,
+        "win": 0.1923,
+        "bfs": 0.4171,
+        "died": 0.5385,
+        "timeout": 0.2692,
+        "warp_trap": 0.0,
+        "kills": 1.58,
+        "pickups": 0.15,
+        "entropy": 1.349
+      },
+      "train_clean": {
+        "n": 35,
+        "win": 0.1429,
+        "bfs": 0.3158,
+        "died": 0.6,
+        "timeout": 0.2571,
+        "warp_trap": 0.0,
+        "kills": 1.46,
+        "pickups": 0.11,
+        "entropy": 1.344
+      },
+      "unseen_direct": {
+        "n": 12,
+        "win": 0.0,
+        "bfs": 0.2273,
+        "died": 0.6667,
+        "timeout": 0.3333,
+        "warp_trap": 0.0,
+        "kills": 1.58,
+        "pickups": 0.17,
+        "entropy": 1.25
+      },
+      "unseen_clean": {
+        "n": 16,
+        "win": 0.0,
+        "bfs": 0.1736,
+        "died": 0.5625,
+        "timeout": 0.4375,
+        "warp_trap": 0.0,
+        "kills": 1.38,
+        "pickups": 0.19,
+        "entropy": 1.171
+      },
+      "unseen_helmet": {
+        "n": 16,
+        "win": 0.0,
+        "bfs": 0.1438,
+        "died": 0.375,
+        "timeout": 0.625,
+        "warp_trap": 0.0,
+        "kills": 1.69,
+        "pickups": 0.12,
+        "entropy": 1.177
+      },
+      "unseen_sticky5": {
+        "n": 16,
+        "win": 0.0,
+        "bfs": 0.1637,
+        "died": 0.5,
+        "timeout": 0.5,
+        "warp_trap": 0.0,
+        "kills": 1.75,
+        "pickups": 0.38,
+        "entropy": 1.22
+      },
+      "by_tier_unseen": {
+        "easy": {
+          "n": 5,
+          "win": 0.0,
+          "bfs": 0.2993,
+          "died": 0.8,
+          "timeout": 0.2,
+          "warp_trap": 0.0,
+          "kills": 2.4,
+          "pickups": 0.2,
+          "entropy": 1.284
+        },
+        "medium": {
+          "n": 2,
+          "win": 0.0,
+          "bfs": 0.1367,
+          "died": 0.5,
+          "timeout": 0.5,
+          "warp_trap": 0.0,
+          "kills": 0.0,
+          "pickups": 0.0,
+          "entropy": 1.587
+        },
+        "hard": {
+          "n": 5,
+          "win": 0.0,
+          "bfs": 0.1916,
+          "died": 0.6,
+          "timeout": 0.4,
+          "warp_trap": 0.0,
+          "kills": 1.4,
+          "pickups": 0.2,
+          "entropy": 1.081
+        },
+        "gated": {
+          "n": 4,
+          "win": 0.0,
+          "bfs": 0.0126,
+          "died": 0.25,
+          "timeout": 0.75,
+          "warp_trap": 0.0,
+          "kills": 0.75,
+          "pickups": 0.25,
+          "entropy": 0.936
+        }
+      },
+      "unseen_3life": {
+        "wins": 0,
+        "total": 12,
+        "win_rate": 0.0,
+        "mean_bfs": 0.2744,
+        "rows": [
+          {
+            "hex_id": "0x43",
+            "name": "Secret Vault",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.6395,
+            "kills": 12
+          },
+          {
+            "hex_id": "0x3D",
+            "name": "Twin Valleys",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.3438,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x16",
+            "name": "Boomerang Boss Approaches",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.1955,
+            "kills": 1
+          },
+          {
+            "hex_id": "0x3B",
+            "name": "Cloud Keep",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.1875,
+            "kills": 1
+          },
+          {
+            "hex_id": "0x44",
+            "name": "Twilight Ridge",
+            "tier": "easy",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.1928,
+            "kills": 4
+          },
+          {
+            "hex_id": "0x23",
+            "name": "Lion's Den",
+            "tier": "medium",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.2443,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x31",
+            "name": "Murder Wall Express",
+            "tier": "medium",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.0291,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x1F",
+            "name": "Woods of Despair 1",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.5369,
+            "kills": 11
+          },
+          {
+            "hex_id": "0x11",
+            "name": "The Whispering Woods 1",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.719,
+            "kills": 6
+          },
+          {
+            "hex_id": "0x28",
+            "name": "The Nightmare Peaks 1",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.0245,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x32",
+            "name": "The Final Marathon",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.0041,
+            "kills": 0
+          },
+          {
+            "hex_id": "0x27",
+            "name": "The Nightmare Peaks 2",
+            "tier": "hard",
+            "won": false,
+            "lives_used": 3,
+            "best_bfs": 0.1758,
+            "kills": 0
+          }
+        ]
+      },
+      "sequential_campaign": {
+        "stages_cleared_count": 1,
+        "stages_cleared_hex": [
+          "0x00"
+        ],
+        "visited_hex": [
+          "0x00",
+          "0x01"
+        ],
+        "total_steps": 2209
+      },
+      "helmets_0_to_9": [
+        {
+          "helmet_id": 0,
+          "helmet_name": "The Kid",
+          "wins": 0,
+          "mean_bfs": 0.4816,
+          "mean_kills": 4.33,
+          "special_frac": 0.058
+        },
+        {
+          "helmet_id": 1,
+          "helmet_name": "Skycutter",
+          "wins": 0,
+          "mean_bfs": 0.789,
+          "mean_kills": 9.0,
+          "special_frac": 0.096
+        },
+        {
+          "helmet_id": 2,
+          "helmet_name": "Cyclone",
+          "wins": 0,
+          "mean_bfs": 0.4425,
+          "mean_kills": 7.0,
+          "special_frac": 0.168
+        },
+        {
+          "helmet_id": 3,
+          "helmet_name": "Red Stealth",
+          "wins": 0,
+          "mean_bfs": 0.3565,
+          "mean_kills": 6.0,
+          "special_frac": 0.095
+        },
+        {
+          "helmet_id": 4,
+          "helmet_name": "Eyeclops",
+          "wins": 0,
+          "mean_bfs": 0.3632,
+          "mean_kills": 5.33,
+          "special_frac": 0.127
+        },
+        {
+          "helmet_id": 5,
+          "helmet_name": "Juggernaut",
+          "wins": 0,
+          "mean_bfs": 0.3564,
+          "mean_kills": 5.67,
+          "special_frac": 0.026
+        },
+        {
+          "helmet_id": 6,
+          "helmet_name": "Iron Knight",
+          "wins": 0,
+          "mean_bfs": 0.7347,
+          "mean_kills": 9.67,
+          "special_frac": 0.141
+        },
+        {
+          "helmet_id": 7,
+          "helmet_name": "Berzerker",
+          "wins": 0,
+          "mean_bfs": 0.331,
+          "mean_kills": 4.0,
+          "special_frac": 0.147
+        },
+        {
+          "helmet_id": 8,
+          "helmet_name": "Maniaxe",
+          "wins": 0,
+          "mean_bfs": 0.3632,
+          "mean_kills": 6.0,
+          "special_frac": 0.127
+        },
+        {
+          "helmet_id": 9,
+          "helmet_name": "Micromax",
+          "wins": 0,
+          "mean_bfs": 0.5049,
+          "mean_kills": 8.67,
+          "special_frac": 0.05
+        }
+      ],
+      "train_wins": [
+        {
+          "hex": "0x36",
+          "name": "Hidden Caverns",
+          "tier": "easy",
+          "steps": 229,
+          "kills": 3
+        },
+        {
+          "hex": "0x0B",
+          "name": "Sinister Sewers",
+          "tier": "easy",
+          "steps": 234,
+          "kills": 8
+        },
+        {
+          "hex": "0x29",
+          "name": "Boomerang Bridge",
+          "tier": "easy",
+          "steps": 248,
+          "kills": 2
+        },
+        {
+          "hex": "0x0A",
+          "name": "Wind City",
+          "tier": "medium",
+          "steps": 557,
+          "kills": 1
+        },
+        {
+          "hex": "0x21",
+          "name": "Bloody Swamp",
+          "tier": "hard",
+          "steps": 489,
+          "kills": 10
+        }
+      ],
+      "unseen_clean_rows": [
+        {
+          "hex": "0x43",
+          "name": "Secret Vault",
+          "tier": "easy",
+          "outcome": "TIMEOUT",
+          "bfs": 0.6395,
+          "kills": 6,
+          "steps": 778
+        },
+        {
+          "hex": "0x3D",
+          "name": "Twin Valleys",
+          "tier": "easy",
+          "outcome": "DIED",
+          "bfs": 0.3438,
+          "kills": 0,
+          "steps": 775
+        },
+        {
+          "hex": "0x16",
+          "name": "Boomerang Boss Approaches",
+          "tier": "easy",
+          "outcome": "DIED",
+          "bfs": 0.1955,
+          "kills": 1,
+          "steps": 197
+        },
+        {
+          "hex": "0x3B",
+          "name": "Cloud Keep",
+          "tier": "easy",
+          "outcome": "DIED",
+          "bfs": 0.125,
+          "kills": 1,
+          "steps": 325
+        },
+        {
+          "hex": "0x44",
+          "name": "Twilight Ridge",
+          "tier": "easy",
+          "outcome": "DIED",
+          "bfs": 0.1928,
+          "kills": 4,
+          "steps": 59
+        },
+        {
+          "hex": "0x23",
+          "name": "Lion's Den",
+          "tier": "medium",
+          "outcome": "DIED",
+          "bfs": 0.2443,
+          "kills": 0,
+          "steps": 129
+        },
+        {
+          "hex": "0x31",
+          "name": "Murder Wall Express",
+          "tier": "medium",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0291,
+          "kills": 0,
+          "steps": 396
+        },
+        {
+          "hex": "0x1F",
+          "name": "Woods of Despair 1",
+          "tier": "hard",
+          "outcome": "DIED",
+          "bfs": 0.1434,
+          "kills": 4,
+          "steps": 397
+        },
+        {
+          "hex": "0x11",
+          "name": "The Whispering Woods 1",
+          "tier": "hard",
+          "outcome": "TIMEOUT",
+          "bfs": 0.6127,
+          "kills": 3,
+          "steps": 900
+        },
+        {
+          "hex": "0x28",
+          "name": "The Nightmare Peaks 1",
+          "tier": "hard",
+          "outcome": "DIED",
+          "bfs": 0.0245,
+          "kills": 0,
+          "steps": 21
+        },
+        {
+          "hex": "0x32",
+          "name": "The Final Marathon",
+          "tier": "hard",
+          "outcome": "DIED",
+          "bfs": 0.003,
+          "kills": 0,
+          "steps": 70
+        },
+        {
+          "hex": "0x27",
+          "name": "The Nightmare Peaks 2",
+          "tier": "hard",
+          "outcome": "TIMEOUT",
+          "bfs": 0.1742,
+          "kills": 0,
+          "steps": 292
+        },
+        {
+          "hex": "0x0C",
+          "name": "The Crystal Crags 1",
+          "tier": "gated",
+          "outcome": "DIED",
+          "bfs": 0.0251,
+          "kills": 0,
+          "steps": 757
+        },
+        {
+          "hex": "0x13",
+          "name": "Devil's March 1",
+          "tier": "gated",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0,
+          "kills": 0,
+          "steps": 260
+        },
+        {
+          "hex": "0x15",
+          "name": "Knight's Peak",
+          "tier": "gated",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0244,
+          "kills": 3,
+          "steps": 900
+        },
+        {
+          "hex": "0x02",
+          "name": "Highwater Pass 1",
+          "tier": "gated",
+          "outcome": "TIMEOUT",
+          "bfs": 0.0011,
+          "kills": 0,
+          "steps": 900
+        }
+      ]
+    }
+  }
+}
